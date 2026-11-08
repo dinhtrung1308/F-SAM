@@ -10,11 +10,16 @@ In this work, we reveal that the full gradient component in SAM’s adversarial 
 
 ## Dependencies
 
-Install required dependencies:
+Create a Conda environment with Python 3.10 and install the dependencies:
 
+```bash
+conda create -n fsam python=3.10 pip -y
+conda activate fsam
+python -m pip install -r requirements.txt
 ```
-pip install -r requirements.txt
-```
+
+`requirements.txt` includes the PyTorch CUDA 11.8 package index and limits
+NumPy to version 1.x for compatibility with PyTorch 2.0.1.
 
 ## How to run
 
