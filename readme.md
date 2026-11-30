@@ -30,6 +30,13 @@ bash run.sh
 ```
 
 
+## H3: robustness to unseen image corruptions
+
+See [H3_README.md](H3_README.md) for the fixed CIFAR-100-C protocol, matched
+training commands, checkpoint-pair manifest, and evaluation guide.
+[H3_REPORT.md](H3_REPORT.md) contains the hypothesis and report template.
+Run `python evaluate_h3.py --help` for options. The new benchmark study is pending.
+
 ## Citation
 If you find this work helpful, please cite:
 ```
