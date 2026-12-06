@@ -30,6 +30,13 @@ bash run.sh
 ```
 
 
+## H2: post-training directional weight sensitivity
+
+[H2_REPORT.md](H2_REPORT.md) consolidates the hypothesis, ResNet-18/VGG16-BN
+results, figures, checkpoint provenance and reproduction instructions.
+Main data are under `reports/h2/`. Run `bash run_h2.sh report` to regenerate
+the report from saved measurements without inference or training.
+
 ## H3: robustness to perturbation radius
 
 See [H3_README.md](H3_README.md) for the WRN-28-10 extension on CIFAR-100:

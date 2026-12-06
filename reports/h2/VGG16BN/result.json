@@ -1,0 +1,10 @@
+{
+  "hypothesis": "F-SAM-trained models exhibit a smaller mean increase in test cross-entropy under random, globally L2-normalized weight perturbations than SAM-trained models.",
+  "primary_effect": 0.00022521043419838834,
+  "directional_sample_sd": 0.0007560319290951604,
+  "decision": "descriptive_support",
+  "unit": "cross-entropy units per test example",
+  "training_seed_count": 1,
+  "statistical_significance_assessed": false,
+  "scope": "Conditional on the saved checkpoint pair, selected test images, directions and radii"
+}

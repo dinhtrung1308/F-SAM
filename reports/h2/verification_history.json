@@ -1,0 +1,73 @@
+{
+  "purpose": "Validation history only; excluded from the main research results",
+  "pilots": [
+    {
+      "architecture": "resnet18",
+      "status": "complete",
+      "samples": 1000,
+      "directions": 3,
+      "total_seconds": 16.045256827957928,
+      "source_sha256": "691a2144318262371f48b54499167f7cc548a7cc2749f177c4c80244b5d04c5e",
+      "checkpoints_unchanged": true,
+      "restoration_passed": true
+    },
+    {
+      "architecture": "VGG16BN",
+      "status": "complete",
+      "samples": 1000,
+      "directions": 3,
+      "total_seconds": 15.52725473511964,
+      "source_sha256": "691a2144318262371f48b54499167f7cc548a7cc2749f177c4c80244b5d04c5e",
+      "checkpoints_unchanged": true,
+      "restoration_passed": true
+    }
+  ],
+  "interrupted_attempts": [
+    {
+      "architecture": "VGG16BN",
+      "status": "failed",
+      "error": "Full-test accuracy differs from final training log",
+      "source_sha256": "66c514548c79d241360c6a1b60b3b5d8e074201ef17366d51d3a1870447521ea",
+      "samples": 2000,
+      "directions": 10
+    }
+  ],
+  "baseline_precision_checks": [
+    {
+      "method": "SAM",
+      "tf32_convolutions": false,
+      "loss": 0.1508346475024273,
+      "accuracy": 96.7078979717271,
+      "logged_loss": 0.1508356197459535,
+      "logged_accuracy": 96.7040565457898,
+      "prediction_count_difference": 1
+    },
+    {
+      "method": "SAM",
+      "tf32_convolutions": true,
+      "loss": 0.15083402482026842,
+      "accuracy": 96.7040565457898,
+      "logged_loss": 0.1508356197459535,
+      "logged_accuracy": 96.7040565457898,
+      "prediction_count_difference": 0
+    },
+    {
+      "method": "FriendlySAM",
+      "tf32_convolutions": false,
+      "loss": 0.15129137926202063,
+      "accuracy": 96.64259373079287,
+      "logged_loss": 0.15129160349839438,
+      "logged_accuracy": 96.64259373079287,
+      "prediction_count_difference": 0
+    },
+    {
+      "method": "FriendlySAM",
+      "tf32_convolutions": true,
+      "loss": 0.1512910108910284,
+      "accuracy": 96.64259373079287,
+      "logged_loss": 0.15129160349839438,
+      "logged_accuracy": 96.64259373079287,
+      "prediction_count_difference": 0
+    }
+  ]
+}

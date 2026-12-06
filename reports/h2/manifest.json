@@ -1,0 +1,37 @@
+{
+  "status": "consolidated",
+  "report": "H2_REPORT.md",
+  "report_sha256": "23b03ecd6a9c942513219b821d4983405d3b86d3b47aa381c05e25d4648c5c2f",
+  "figures": [
+    "H2_loss_increase.png",
+    "H2_accuracy_drop.png"
+  ],
+  "architectures": [
+    {
+      "architecture": "resnet18",
+      "directory": "resnet18",
+      "primary_effect": -4.076325893405744e-06,
+      "decision": "not_supported",
+      "file_sha256": {
+        "config.json": "b63b96c06041d478789799e469444b0f56661f44544144c08b80ecd3a07ca8f2",
+        "direction_results.csv": "df711d4a117b885f4406ee3432d37b8d07b5606b6e5d9089b725058e3c0a35e4",
+        "summary.csv": "85009c35d929ca4e381c8a20f7928e0adc639715359033c057f02b03c657e5ca",
+        "paired_directions.csv": "41cca1347a2a1fd986e45172d7533bd9b5d6245ad2deb61b68ca4bef1cdf4e81",
+        "result.json": "c7ce17179e3b00b3f0ab56c097e82ffffc5e446befec6ab0713ef0e71c85b6af"
+      }
+    },
+    {
+      "architecture": "VGG16BN",
+      "directory": "VGG16BN",
+      "primary_effect": 0.00022521043419838834,
+      "decision": "descriptive_support",
+      "file_sha256": {
+        "config.json": "306754fd04a1f4bbcc0fa8eecd5a8d125d5fbc27e80e8f74023098896f599e3a",
+        "direction_results.csv": "6fdaf47afea437ec3237ed799c285179cefc2ffc52cf0dce8f7b142d1b07734f",
+        "summary.csv": "315d8afa8b552c3308fa6b2ae570888e6c0c2eaa9b3170d27fb55008da675138",
+        "paired_directions.csv": "d4ab8ac2425589bfa61d4fb956820c68b19ce99cbc34a90bcd0bf62562683b37",
+        "result.json": "0fd18b7c06c86f4f8048acab961d11e1c01ff69ea43919d25250de72ba37074c"
+      }
+    }
+  ]
+}
