@@ -70,5 +70,5 @@
       "synthetic_training_hours_200_epochs": 24.46789457416162
     }
   ],
-  "caveat": "Short synthetic-batch speed estimate. Excludes loading, validation, checkpointing and other overhead; not H4 accuracy evidence."
+  "caveat": "Short synthetic-batch speed estimate. Excludes loading, validation, checkpointing and other overhead; not H1 accuracy evidence."
 }

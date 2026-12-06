@@ -1,4 +1,4 @@
-"""Audit and report H4: SGD/SAM/F-SAM training from scratch on SVHN."""
+"""Audit and report H1: SGD/SAM/F-SAM training from scratch on SVHN."""
 
 import argparse
 from contextlib import redirect_stdout
@@ -66,7 +66,7 @@ def prepare_run(root, optimizer, seed, data_root, command, model="resnet18"):
                   package_versions={name:version(name) for name in
                                     ('torch','torchvision','timm','numpy','Pillow','scipy')},
                   source_sha256={name:sha256(PROJECT/name) for name in
-                                 ('train.py','utils.py','run_h4.sh','evaluate_h4.py')})
+                                 ('train.py','utils.py','run_h1.sh','evaluate_h1.py')})
     (directory/'run_config.json').write_text(json.dumps(config,indent=2)+'\n')
     return directory
 
@@ -242,7 +242,7 @@ def write_csv(path,rows,fields=None):
 def figures(records,pairs,output):
     complete=[r for r in records if r['status']=='complete']
     if not complete: return False
-    os.environ.setdefault('MPLCONFIGDIR','/tmp/fsam-h4-matplotlib')
+    os.environ.setdefault('MPLCONFIGDIR','/tmp/fsam-h1-matplotlib')
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
@@ -268,7 +268,7 @@ def figures(records,pairs,output):
         ax.grid(axis='y',alpha=.25)
     fig.text(.03,.015,'Available runs only. Truncated y-axes; error bars = training-seed SD when n > 1; no statistical test.',fontsize=9)
     fig.tight_layout(rect=(0,.05,1,1))
-    fig.savefig(output/'H4_final_accuracy.png',dpi=300)
+    fig.savefig(output/'H1_final_accuracy.png',dpi=300)
     plt.close(fig)
     fig,axes=plt.subplots(len(models),2,figsize=(11,4*len(models)),squeeze=False)
     for index,model in enumerate(models):
@@ -285,7 +285,7 @@ def figures(records,pairs,output):
             else: axis.text(.5,.5,'No completed runs',transform=axis.transAxes,ha='center')
             axis.grid(alpha=.25)
     fig.tight_layout()
-    fig.savefig(output/'H4_test_curves.png',dpi=300)
+    fig.savefig(output/'H1_test_curves.png',dpi=300)
     plt.close(fig)
     return True
 
@@ -293,11 +293,11 @@ def figures(records,pairs,output):
 def write_report(records,pairs,summary,args,has_plots):
     labels={'pending':'Pending: requested comparisons are not all complete and verified',
             'preliminary_support':'Preliminary descriptive support',
-            'mixed_not_supported_overall':'Mixed evidence; H4 is not supported across both architectures',
+            'mixed_not_supported_overall':'Mixed evidence; H1 is not supported across both architectures',
             'not_supported':'Not supported by the observed accuracy differences',
             'no_observed_difference':'No observed accuracy advantage'}
     def display(value): return 'not available' if value is None else f'{value:.4f}'
-    text=['# H4: optimizer comparison on SVHN','',f'> **H4:** {HYPOTHESIS}','',
+    text=['# H1: optimizer comparison on SVHN','',f'> **H1:** {HYPOTHESIS}','',
           '## Conclusion','',f"**{labels[summary['decision']]}**.",'']
     for model,effect in summary['by_model'].items():
         difference=effect['mean_difference_pp']
@@ -305,8 +305,8 @@ def write_report(records,pairs,summary,args,has_plots):
                  f"F-SAM minus SAM = **{display(difference)} pp**, "
                  f"{effect['n_complete_pairs']}/{effect['n_requested_pairs']} verified seed pairs."]
     if not summary['architecture_scope_complete']:
-        text += ['', 'This output covers only a subset of the two H4 architectures. '
-                 'Run `python evaluate_h4.py` to assess the full architecture scope.']
+        text += ['', 'This output covers only a subset of the two H1 architectures. '
+                 'Run `python evaluate_h1.py` to assess the full architecture scope.']
     text += ['',f"Primary comparisons: {summary['n_complete_pairs']}/{summary['n_requested_pairs']} complete. "
              f"All requested pairwise comparisons: {summary['n_complete_comparisons']}/{len(pairs)} complete.",
              'A completed architecture result remains visible while other runs are pending. '
@@ -346,14 +346,14 @@ def write_report(records,pairs,summary,args,has_plots):
                     f"{display(row['difference_pp'])} | {row['initialization_match']} | {row['status']} |")
     if has_plots:
         text += ['', 'Figures include available completed runs and explicitly mark pending configurations.']
-        for filename in ('H4_final_accuracy.png','H4_test_curves.png'):
+        for filename in ('H1_final_accuracy.png','H1_test_curves.png'):
             link=os.path.relpath(args.output_dir/filename,args.report.parent)
             text += ['',f'![{filename}]({link})','']
     text += ['', '## How to write the findings','',
              'For each architecture, report final accuracies for SGD, SAM, and F-SAM, then '
              'F-SAM minus SAM in percentage points. Give the separate F-SAM minus SGD and SAM minus SGD '
              'differences as baseline comparisons. Discuss test loss and curves as secondary evidence. '
-             'H4 receives descriptive support across both architectures only when the mean primary '
+             'H1 receives descriptive support across both architectures only when the mean primary '
              'difference is positive within each; mixed signs do not support that broader claim. '
              'A win against SGD alone does not establish a win against SAM.','',
              'Suggested wording after all runs: “On [architecture], SGD, SAM, and F-SAM achieved '
@@ -372,7 +372,7 @@ def write_report(records,pairs,summary,args,has_plots):
              'The same initialization is checked separately for each architecture and seed. VGG dropout '
              'and the different number of forward passes mean identical seeds do not guarantee identical '
              'minibatch orders or random trajectories across optimizers.','',
-             f"See [H4_README.md](H4_README.md). Artifacts: `{args.output_dir}`. "
+             f"See [H1_README.md](H1_README.md). Artifacts: `{args.output_dir}`. "
              '`model.th` is the final checkpoint; `best_prec1` is not the selected endpoint. '
              'Audits verify configuration, all 200 epochs, final metrics, model shape and hashes; '
              'pairwise effects require matching saved initial tensors.','',
@@ -386,8 +386,8 @@ def write_report(records,pairs,summary,args,has_plots):
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root',type=Path,default=Path('results'))
-    parser.add_argument('--output-dir',type=Path,default=Path('reports/h4_svhn'))
-    parser.add_argument('--report',type=Path,default=Path('H4_REPORT.md'))
+    parser.add_argument('--output-dir',type=Path,default=Path('reports/h1_svhn'))
+    parser.add_argument('--report',type=Path,default=Path('H1_REPORT.md'))
     parser.add_argument('--seeds',nargs='+',type=int,default=[1])
     parser.add_argument('--models',nargs='+',choices=MODELS,default=list(MODELS))
     parser.add_argument('--no-plots',action='store_true')
@@ -413,7 +413,7 @@ def main(argv=None):
     (args.output_dir/'run_audit.json').write_text(json.dumps(rows,indent=2)+'\n')
     has_plots=not args.no_plots and figures(rows,pairs,args.output_dir)
     write_report(rows,pairs,summary,args,has_plots)
-    print(f"H4: {summary['n_complete_pairs']}/{summary['n_requested_pairs']} verified primary pairs; "
+    print(f"H1: {summary['n_complete_pairs']}/{summary['n_requested_pairs']} verified primary pairs; "
           f"{summary['decision']}; report: {args.report}")
     return 0
 

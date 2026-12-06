@@ -1,4 +1,4 @@
-"""H4 checks with tiny .mat fixtures; no downloads or full training."""
+"""H1 checks with tiny .mat fixtures; no downloads or full training."""
 
 import contextlib
 import csv
@@ -19,7 +19,7 @@ from torch import nn
 from torch.utils.data import RandomSampler, SequentialSampler
 from torchvision import transforms
 
-import evaluate_h4 as h4
+import evaluate_h1 as h1
 import utils
 
 
@@ -43,9 +43,9 @@ def fixture_data(root):
 
 
 def fixture_run(root,optimizer,correct=25000,model="resnet18"):
-    directory=h4.run_directory(root,optimizer,1,model)
+    directory=h1.run_directory(root,optimizer,1,model)
     (directory/'checkpoints').mkdir(parents=True)
-    config=h4.expected_config(optimizer,1,model)
+    config=h1.expected_config(optimizer,1,model)
     config['data_root']=str((root/'data').resolve())
     (directory/'run_config.json').write_text(json.dumps(config))
     error=1-correct/26032
@@ -55,7 +55,7 @@ def fixture_run(root,optimizer,correct=25000,model="resnet18"):
           'Start training:  0 -> 200\n')
     for epoch in range(200):
         text+=f'Total time for epoch [{epoch}] : 1.0\n * Prec@1 {100*(1-error):.3f}\n'
-    for metric in h4.METRICS:
+    for metric in h1.METRICS:
         text+=f'{metric}: {[error if "err" in metric else .2]*200}\n'
     (directory/'log').write_text(text)
     (directory/'checkpoints/model.th').write_bytes(b'not a valid checkpoint')
@@ -123,7 +123,7 @@ class SVHNTests(unittest.TestCase):
                       contextlib.redirect_stdout(io.StringIO())):
                     previous=sys.stdout
                     try:
-                        runpy.run_path(str(h4.PROJECT/'train.py'),run_name='__main__')
+                        runpy.run_path(str(h1.PROJECT/'train.py'),run_name='__main__')
                     finally:
                         logger=sys.stdout
                         sys.stdout=previous
@@ -145,81 +145,81 @@ class SVHNTests(unittest.TestCase):
             model=utils.get_model(SimpleNamespace(arch='VGG16BN',datasets='SVHN')).eval()
         with torch.inference_mode():
             self.assertEqual(model(torch.zeros(2,3,32,32)).shape,(2,10))
-        paths={h4.run_directory(Path('runs'),opt,1,arch) for arch in h4.MODELS for opt in h4.OPTIMIZERS}
+        paths={h1.run_directory(Path('runs'),opt,1,arch) for arch in h1.MODELS for opt in h1.OPTIMIZERS}
         self.assertEqual(len(paths),6)
-        self.assertEqual(h4.run_directory(Path('runs'),'SAM',1).name,
+        self.assertEqual(h1.run_directory(Path('runs'),'SAM',1).name,
                          'SAM_plain_0.1_1_0.6_200_resnet18_bz128_wd0.001_SVHN_cosine_seed1')
-        self.assertIsNone(h4.expected_config('SGD',1,'VGG16BN')['rho'])
+        self.assertIsNone(h1.expected_config('SGD',1,'VGG16BN')['rho'])
 
-    def test_h4_rejects_wrong_dataset_protocol_instead_of_reusing_cifar_weights(self):
+    def test_h1_rejects_wrong_dataset_protocol_instead_of_reusing_cifar_weights(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
             directory=fixture_run(root,'SAM')
-            self.assertEqual(h4.inspect_run(root,'SAM',1,verify=False)['status'],'complete')
+            self.assertEqual(h1.inspect_run(root,'SAM',1,verify=False)['status'],'complete')
             config=json.loads((directory/'run_config.json').read_text())
             config['dataset']='CIFAR10'
             (directory/'run_config.json').write_text(json.dumps(config))
-            self.assertEqual(h4.inspect_run(root,'SAM',1,verify=False)['status'],'invalid')
+            self.assertEqual(h1.inspect_run(root,'SAM',1,verify=False)['status'],'invalid')
 
-    def test_h4_rejects_short_arrays_and_latest_interrupted_log_session(self):
+    def test_h1_rejects_short_arrays_and_latest_interrupted_log_session(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
             directory=fixture_run(root,'SAM')
             log=directory/'log'
             original=log.read_text()
             log.write_text(original+'test err: [0.1]\n')
-            self.assertEqual(h4.inspect_run(root,'SAM',1,verify=False)['status'],'invalid')
+            self.assertEqual(h1.inspect_run(root,'SAM',1,verify=False)['status'],'invalid')
             log.write_text(original+'save dir: latest attempt\nStart training:  0 -> 200\n')
-            self.assertEqual(h4.inspect_run(root,'SAM',1,verify=False)['status'],'incomplete')
+            self.assertEqual(h1.inspect_run(root,'SAM',1,verify=False)['status'],'incomplete')
 
     def test_checkpoints_must_load_strictly_with_ten_classes(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
             directory=fixture_run(root,'SAM')
-            self.assertEqual(h4.inspect_run(root,'SAM',1)['status'],'invalid')
+            self.assertEqual(h1.inspect_run(root,'SAM',1)['status'],'invalid')
             torch.save({'state_dict':TinyNet().state_dict()},directory/'checkpoints/model.th')
             with patch.object(utils,'get_model',side_effect=lambda args:TinyNet()):
-                self.assertEqual(h4.inspect_run(root,'SAM',1)['status'],'complete')
+                self.assertEqual(h1.inspect_run(root,'SAM',1)['status'],'complete')
             torch.save({'state_dict':nn.Linear(3,100).state_dict()},directory/'checkpoints/model.th')
             with patch.object(utils,'get_model',side_effect=lambda args:TinyNet()):
-                self.assertEqual(h4.inspect_run(root,'SAM',1)['status'],'invalid')
+                self.assertEqual(h1.inspect_run(root,'SAM',1)['status'],'invalid')
 
     def test_matching_initialization_is_required_for_a_positive_pair_conclusion(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
             fixture_run(root,'SAM',25000)
             friendly=fixture_run(root,'FriendlySAM',25020)
-            rows=[h4.inspect_run(root,opt,1,verify=False) for opt in ('SAM','FriendlySAM')]
-            pairs=h4.paired_results(rows,[1])
+            rows=[h1.inspect_run(root,opt,1,verify=False) for opt in ('SAM','FriendlySAM')]
+            pairs=h1.paired_results(rows,[1])
             self.assertTrue(pairs[0]['initialization_match'])
             self.assertAlmostEqual(pairs[0]['difference_pp'],100*20/26032)
-            summary=h4.summarize(pairs)
+            summary=h1.summarize(pairs)
             self.assertEqual(summary['by_model']['resnet18']['decision'],'preliminary_support')
             self.assertEqual(summary['decision'],'pending')
             self.assertFalse(summary['architecture_scope_complete'])
-            self.assertIsNone(h4.summarize(pairs)['by_model']['resnet18']['sample_sd_pp'])
+            self.assertIsNone(h1.summarize(pairs)['by_model']['resnet18']['sample_sd_pp'])
             torch.save({'initial':torch.tensor([3.,4.])},friendly/'checkpoints/0.pt')
-            invalid=h4.paired_results(rows,[1])
+            invalid=h1.paired_results(rows,[1])
             self.assertEqual(invalid[0]['status'],'invalid_initialization')
-            self.assertEqual(h4.summarize(invalid)['decision'],'pending')
+            self.assertEqual(h1.summarize(invalid)['decision'],'pending')
             (friendly/'checkpoints/0.pt').write_bytes(b'corrupt initial checkpoint')
-            corrupt=h4.paired_results(rows,[1])
+            corrupt=h1.paired_results(rows,[1])
             self.assertEqual(corrupt[0]['status'],'invalid_initialization')
-            self.assertEqual(h4.summarize(corrupt)['decision'],'pending')
+            self.assertEqual(h1.summarize(corrupt)['decision'],'pending')
 
     def test_negative_equal_and_missing_results_are_not_relabelled_as_support(self):
         for difference,expected in ((-.1,'not_supported'),(0,'no_observed_difference')):
-            summary=h4.summarize([dict(model='resnet18',primary=True,status='complete',difference_pp=difference)])
+            summary=h1.summarize([dict(model='resnet18',primary=True,status='complete',difference_pp=difference)])
             self.assertEqual(summary['by_model']['resnet18']['decision'],expected)
             self.assertEqual(summary['decision'],'pending')
             self.assertFalse(summary['statistical_significance_assessed'])
-        self.assertEqual(h4.summarize([dict(model='resnet18',primary=True,status='pending',difference_pp=None)])['decision'],'pending')
+        self.assertEqual(h1.summarize([dict(model='resnet18',primary=True,status='pending',difference_pp=None)])['decision'],'pending')
 
     def test_empty_study_generates_pending_report_without_training_or_download(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
             with contextlib.redirect_stdout(io.StringIO()):
-                h4.main(['--root',str(root/'runs'),'--output-dir',str(root/'analysis'),
+                h1.main(['--root',str(root/'runs'),'--output-dir',str(root/'analysis'),
                          '--report',str(root/'report.md'),'--no-plots'])
             summary=json.loads((root/'analysis/summary.json').read_text())
             self.assertEqual(summary['decision'],'pending')
@@ -233,9 +233,9 @@ class SVHNTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
             environment=dict(os.environ,PYTHON=sys.executable,ROOT=str(root/'runs'),DRY_RUN='1',SEEDS='1',MODELS='resnet18 VGG16BN')
-            result=subprocess.run(['bash','run_h4.sh','all'],env=environment,capture_output=True,text=True)
+            result=subprocess.run(['bash','run_h1.sh','all'],env=environment,capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stderr)
-            self.assertEqual(result.stdout.count('RUN H4:'),6)
+            self.assertEqual(result.stdout.count('RUN H1:'),6)
             self.assertEqual(result.stdout.count('--datasets SVHN'),6)
             self.assertEqual(result.stdout.count('--epochs 200'),6)
             self.assertNotIn('--pretrained',result.stdout)
@@ -245,14 +245,14 @@ class SVHNTests(unittest.TestCase):
     def test_architectures_are_not_pooled_and_sgd_cannot_replace_primary_comparison(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
-            for model in h4.MODELS:
+            for model in h1.MODELS:
                 for opt,count in [('SGD',24900),('SAM',25010),('FriendlySAM',25000 if model=='resnet18' else 25020)]:
                     fixture_run(root,opt,count,model=model)
-            rows=[h4.inspect_run(root,opt,1,verify=False,model=model)
-                  for model in h4.MODELS for opt in h4.OPTIMIZERS]
+            rows=[h1.inspect_run(root,opt,1,verify=False,model=model)
+                  for model in h1.MODELS for opt in h1.OPTIMIZERS]
             self.assertTrue(all(r['status']=='complete' for r in rows))
-            pairs=h4.paired_results(rows,[1],list(h4.MODELS))
-            summary=h4.summarize(pairs)
+            pairs=h1.paired_results(rows,[1],list(h1.MODELS))
+            summary=h1.summarize(pairs)
             self.assertEqual(summary['decision'],'mixed_not_supported_overall')
             self.assertEqual(summary['by_model']['resnet18']['decision'],'not_supported')
             self.assertEqual(summary['by_model']['VGG16BN']['decision'],'preliminary_support')
@@ -264,10 +264,10 @@ class SVHNTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
             for opt,count in [('SAM',25010),('FriendlySAM',25000)]:fixture_run(root,opt,count)
-            rows=[h4.inspect_run(root,opt,1,verify=False,model=model)
-                  for model in h4.MODELS for opt in h4.OPTIMIZERS]
-            pairs=h4.paired_results(rows,[1],list(h4.MODELS))
-            summary=h4.summarize(pairs)
+            rows=[h1.inspect_run(root,opt,1,verify=False,model=model)
+                  for model in h1.MODELS for opt in h1.OPTIMIZERS]
+            pairs=h1.paired_results(rows,[1],list(h1.MODELS))
+            summary=h1.summarize(pairs)
             self.assertEqual(summary['decision'],'pending')
             self.assertEqual(summary['by_model']['resnet18']['decision'],'not_supported')
             self.assertEqual(summary['n_complete_comparisons'],1)

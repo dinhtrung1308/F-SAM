@@ -30,30 +30,34 @@ bash run.sh
 ```
 
 
-## H2: post-training directional weight sensitivity
+## H1: training from scratch on SVHN
 
-[H2_REPORT.md](H2_REPORT.md) consolidates the hypothesis, ResNet-18/VGG16-BN
-results, figures, checkpoint provenance and reproduction instructions.
-Main data are under `reports/h2/`. Run `bash run_h2.sh report` to regenerate
-the report from saved measurements without inference or training.
+See [H1_README.md](H1_README.md) for the hypothesis assessment, the distinction
+from the paper's transfer-learning experiments, and manual training commands.
+Run `DRY_RUN=1 bash run_h1.sh all` to preview SGD, SAM, and F-SAM on ResNet-18 and VGG16-BN (six configurations).
+[H1_REPORT.md](H1_REPORT.md) reports the results when available. H2 remains the
+separate WRN-28-10 perturbation-radius study.
 
-## H3: robustness to perturbation radius
+## H2: robustness to perturbation radius
 
-See [H3_README.md](H3_README.md) for the WRN-28-10 extension on CIFAR-100:
+See [H2_README.md](H2_README.md) for the WRN-28-10 extension on CIFAR-100:
 SAM/F-SAM at radii 0.2 and 0.4, with 200 epochs per configuration.
-Run `DRY_RUN=1 bash run_h3.sh all` to preview four training runs.
-Run `bash run_h3.sh all` to train, or `python evaluate_h3.py` to refresh
-[H3_REPORT.md](H3_REPORT.md), figures and the radius-response conclusion.
+Run `DRY_RUN=1 bash run_h2.sh all` to preview four training runs.
+Run `bash run_h2.sh all` to train, or `python evaluate_h2.py` to refresh
+[H2_REPORT.md](H2_REPORT.md), figures and the radius-response conclusion.
 The study uses `WideResNet28x10Standard`, which corrects the historical model's
 group depth while retaining compatibility for older checkpoint users.
 
-## H4: training from scratch on SVHN
+## H3: post-training directional weight sensitivity
 
-See [H4_README.md](H4_README.md) for the hypothesis assessment, the distinction
-from the paper's transfer-learning experiments, and manual training commands.
-Run `DRY_RUN=1 bash run_h4.sh all` to preview SGD, SAM, and F-SAM on ResNet-18 and VGG16-BN (six configurations).
-[H4_REPORT.md](H4_REPORT.md) reports the results when available. H3 remains the
-separate WRN-28-10 perturbation-radius study.
+[H3_REPORT.md](H3_REPORT.md) consolidates the hypothesis, ResNet-18/VGG16-BN
+results, figures, checkpoint provenance and reproduction instructions.
+Main data are under `reports/h3/`. Run `bash run_h3.sh report` to regenerate
+the report from saved measurements without inference or training.
+
+## Contributors
+
+- Dinh Trung Duong · <dduong3@binghamton.edu> · [dinhtrung1308](https://github.com/dinhtrung1308)
 
 ## Citation
 If you find this work helpful, please cite:

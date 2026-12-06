@@ -1,454 +1,627 @@
-"""Audit and report H3: robustness to doubled training radius on WRN-28-10."""
-
+#!/usr/bin/env python3
+"""H3: inference-only directional weight sensitivity of existing SVHN models."""
 import argparse
-import ast
 from contextlib import redirect_stdout
-from datetime import datetime, timezone
 import csv
+from datetime import datetime, timezone
 import hashlib
-from importlib.metadata import version
 import io
 import json
 import math
 import os
 from pathlib import Path
-import pickle
-import re
-import statistics
+import platform
+from statistics import mean, stdev
 import sys
+import time
+from types import SimpleNamespace
 
-PROJECT = Path(__file__).resolve().parent
-if (PROJECT / '.analysis_deps').is_dir():
-    sys.path.append(str(PROJECT / '.analysis_deps'))
-ARCH = 'WideResNet28x10Standard'
-RADII = (.2, .4)
-OPTIMIZERS = ('SAM', 'FriendlySAM')
-METRICS = ('train loss', 'train err', 'test loss', 'test err', 'time')
-HYPOTHESIS = ('For WideResNet-28-10 trained on CIFAR-100 for 200 epochs, increasing '
-              'the training perturbation radius from 0.2 to 0.4 produces a smaller '
-              'decrease in final test accuracy with F-SAM than with SAM.')
-PROTOCOL = 'H3_WRN28x10_radius_v1'
-TRAINING_SOURCES = ('train.py', 'utils.py', 'models/wide_resnet.py')
-LABELS = {'SAM': 'SAM', 'FriendlySAM': 'F-SAM'}
-DECISIONS = {
-    'pending': 'Pending: all requested matched four-run comparisons are not yet verified',
-    'preliminary_support': 'Preliminary descriptive support for H3',
-    'preliminary_not_supported': 'H3 is not supported by the observed radius response',
-    'no_observed_difference': 'No observed difference in radius-induced accuracy change',
-    'supports_H3': 'Evidence supporting H3 under the stated assumptions',
-    'opposes_H3': 'Evidence against the predicted radius-robustness advantage',
-    'inconclusive': 'Inconclusive: the 95% paired interval includes zero',
-}
-_VERIFIED = {}
-_INITIALS = {}
-LOAD_ERRORS = (ValueError, SyntaxError, RuntimeError, KeyError, TypeError, OSError,
-               EOFError, pickle.UnpicklingError)
+os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
+import torch
+import torch.nn.functional as F
+from torch.utils.data import DataLoader, Subset
+from torchvision import datasets, transforms
 
-
-def expected_config(optimizer, seed, rho):
-    return dict(protocol=PROTOCOL, arch=ARCH, dataset='CIFAR100', optimizer=optimizer,
-                seed=seed, rho=rho, epochs=200, batch_size=128, lr=.05, momentum=.9,
-                weight_decay=.001, schedule='cosine', cutout=True, pretrained=False,
-                sigma=1. if optimizer == 'FriendlySAM' else None,
-                lmbda=.9 if optimizer == 'FriendlySAM' else None,
-                train_images=50000, test_images=10000,
-                normalization=dict(mean=[.4914,.4822,.4465],std=[.2023,.1994,.2010]),
-                residual_units_per_group=4, dropout=0.)
-
-
-def run_directory(root, optimizer, seed, rho):
-    if optimizer not in OPTIMIZERS or rho not in RADII or seed < 0:
-        raise ValueError('H3 fixes SAM/FriendlySAM and radii 0.2/0.4 with nonnegative seeds')
-    return Path(root) / optimizer / f'seed{seed}' / f'rho{rho:.1f}'
+PROJECT=Path(__file__).resolve().parent
+if (PROJECT/'.analysis_deps').is_dir():sys.path.append(str(PROJECT/'.analysis_deps'))
+HYPOTHESIS=('F-SAM-trained models exhibit a smaller mean increase in test cross-entropy '
+            'under random, globally L2-normalized weight perturbations than SAM-trained models.')
+PROTOCOL=dict(samples=2000,directions=10,radii=[.1,.5,1.,2.],seed=42,batch_size=128)
 
 
 def sha256(path):
-    digest=hashlib.sha256()
-    with open(path,'rb') as stream:
-        for chunk in iter(lambda:stream.read(1024*1024),b''):
-            digest.update(chunk)
-    return digest.hexdigest()
+    h=hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda:stream.read(1024*1024),b''):h.update(block)
+    return h.hexdigest()
 
 
-def prepare_run(root, optimizer, seed, rho, command):
-    directory=run_directory(root,optimizer,seed,rho)
-    config=expected_config(optimizer,seed,rho)
-    config.update(command=command,started_utc=datetime.now(timezone.utc).isoformat(),
-                  data_root=str((PROJECT/'datasets').resolve()),
-                  cuda_visible_devices=os.environ.get('CUDA_VISIBLE_DEVICES'),
-                  packages={name:version(name) for name in ('torch','torchvision','timm','numpy','Pillow')},
-                  source_sha256={name:sha256(PROJECT/name) for name in
-                                 ('train.py','utils.py','models/wide_resnet.py','evaluate_h3.py','run_h3.sh')})
-    directory.mkdir(parents=True,exist_ok=False)
-    (directory/'run_config.json').write_text(json.dumps(config,indent=2)+'\n')
-    return directory
+@torch.no_grad()
+def evaluate(model, loader, device):
+    model.eval()
+    loss=correct=total=0
+    for x,y in loader:
+        x,y=x.to(device),y.to(device)
+        logits=model(x)
+        value=F.cross_entropy(logits,y,reduction='sum').item()
+        if not math.isfinite(value):raise ValueError('Nonfinite test cross-entropy')
+        loss+=value;correct+=(logits.argmax(1)==y).sum().item();total+=y.numel()
+    if total==0:raise ValueError('Empty evaluation dataset')
+    return loss/total,100.*correct/total
 
 
-def inspect_run(root, optimizer, seed, rho, verify=True):
-    directory=run_directory(root,optimizer,seed,rho)
-    record=dict(optimizer=optimizer,seed=seed,rho=rho,directory=str(directory),
-                status='missing',detail='Not started',completed_epochs=0,
-                final_accuracy_pct=None,final_test_loss=None,training_hours=None,
-                checkpoint_sha256=None,curves={})
-    if not directory.exists(): return record
-    if not directory.is_dir():
-        record.update(status='invalid',detail='Run path must be a directory')
-        return record
-    if not any(directory.iterdir()): return record
-    record.update(status='incomplete',detail='Run has not passed the completion audit')
+def make_direction(params, seed):
+    rng=torch.Generator(device='cpu').manual_seed(seed)
+    z=[torch.randn(p.shape,generator=rng,dtype=torch.float32) for p in params]
+    norm=math.sqrt(sum(v.double().square().sum().item() for v in z))
+    if not math.isfinite(norm) or norm<=0:raise ValueError('Invalid direction norm')
+    return [v.div_(norm).to(device=p.device,dtype=p.dtype) for v,p in zip(z,params)]
+
+
+def tensor_norm(values):
+    return math.sqrt(sum(v.detach().double().square().sum().item() for v in values))
+
+
+def tensor_digest(values):
+    h=hashlib.sha256()
+    for v in values:
+        v=v.detach().cpu().contiguous()
+        h.update(json.dumps([str(v.dtype),list(v.shape)]).encode());h.update(v.numpy().tobytes())
+    return h.hexdigest()
+
+
+@torch.no_grad()
+def measure(model, loader, device, radii, directions, seed, audit=None):
+    """Always restore all parameters and buffers, including on evaluation failure."""
+    model.eval()
+    params=list(model.parameters())
+    original=[p.detach().clone() for p in params]
+    buffers=list(model.buffers());original_buffers=[b.detach().clone() for b in buffers]
+    rows=[];norm_records=[];direction_hashes=[]
     try:
-        config=json.loads((directory/'run_config.json').read_text())
-        for key,value in expected_config(optimizer,seed,rho).items():
-            if key not in config or config[key]!=value:
-                raise ValueError(f'Protocol mismatch: {key}')
-        if not config.get('data_root'): raise ValueError('Missing data-root provenance')
-        record['data_root']=config['data_root']
-        record['source_sha256']=config.get('source_sha256',{})
-        if not isinstance(record['source_sha256'],dict):raise ValueError('Invalid source hashes')
-        if any(not isinstance(record['source_sha256'].get(name),str) or
-               not re.fullmatch(r'[0-9a-f]{64}',record['source_sha256'].get(name,''))
-               for name in TRAINING_SOURCES):
-            raise ValueError('Missing training-source hashes')
-        log=directory/'log'
-        if not log.is_file(): return record
-        text=log.read_text()
-        starts=list(re.finditer(r'^save dir:',text,re.MULTILINE))
-        if starts:text=text[starts[-1].start():]
-        epochs=re.findall(r'^Total time for epoch \[(\d+)\]',text,re.MULTILINE)
-        record['completed_epochs']=len(epochs)
-        curves={}
-        for name in METRICS:
-            matches=re.findall(r'^'+re.escape(name)+r':\s*(.*)$',text,re.MULTILINE)
-            if matches:
-                values=ast.literal_eval(matches[-1])
-                if not isinstance(values,list) or any(isinstance(v,bool) or not isinstance(v,(int,float))
-                                                     or not math.isfinite(v) or v<0 for v in values):
-                    raise ValueError(f'Invalid metric array: {name}')
-                curves[name]=values
-        record['curves']=curves
-        checkpoint=directory/'checkpoints/model.th'
-        initial=directory/'checkpoints/0.pt'
-        if not checkpoint.is_file() or not initial.is_file() or len(curves)!=len(METRICS):return record
-        if not checkpoint.stat().st_size or not initial.stat().st_size:return record
-        if any(len(v)!=200 for v in curves.values()):raise ValueError('Expected 200 values in every final metric array')
-        if epochs!=[str(i) for i in range(200)]:raise ValueError('Expected exactly epochs 0 through 199')
-        if not re.search(r'Start training:\s+0\s+->\s+200\b',text):raise ValueError('Expected training from scratch for 200 epochs')
-        header=text.split('Start training:')[0]
-        for token in (f'Model: {ARCH}','cifar100 dataset!','cutout: True',f'optimizer: {optimizer}'):
-            if token not in header:raise ValueError(f'Missing log setting: {token}')
-        for count in (391,50000):
-            if not re.search(r'^'+str(count)+r'\s*$',header,re.MULTILINE):raise ValueError('Expected batch 128 and all 50000 training images')
-        for key,value in [('rho',rho),('lr',.05),('momentum',.9),('weight_decay',.001)]:
-            match=re.search(r'^\s+'+key+r':\s*(\S+)',header,re.MULTILINE)
-            if match is None or not math.isclose(float(match[1]),value):raise ValueError(f'Incorrect {key}')
-        if optimizer=='FriendlySAM':
-            match=re.search(r'FriendlySAM sigma:\s*(\S+)\s+lambda:\s*(\S+)',header)
-            if match is None or not math.isclose(float(match[1]),1.) or not math.isclose(float(match[2]),.9):
-                raise ValueError('Expected F-SAM sigma 1 and lambda 0.9')
-        # The historical loop prints the LR at each epoch. Its expected cosine
-        # sequence identifies the schedule without changing the shared trainer.
-        lrs=re.findall(r'^current lr\s+(\S+)',text,re.MULTILINE)
-        if len(lrs)!=200:raise ValueError('Missing cosine learning-rate trace')
-        for epoch,value in enumerate(lrs):
-            expected=.05*.5*(1+math.cos(epoch/200*math.pi))
-            if not math.isclose(float(value),expected,rel_tol=1e-5,abs_tol=1e-10):
-                raise ValueError('Learning-rate trace is not the fixed cosine schedule')
-        for metric in ('train err','test err'):
-            if any(not 0<=v<=1 for v in curves[metric]):raise ValueError('Error rates must be fractions in [0,1]')
-        accuracy=100*(1-curves['test err'][-1])
-        validations=re.findall(r'^ \* Prec@1\s+([\d.]+)',text,re.MULTILINE)
-        if len(validations)!=200 or abs(float(validations[-1])-accuracy)>.001:
-            raise ValueError('Final error array and logged validation accuracy disagree')
-        if verify:
-            import torch
-            from types import SimpleNamespace
-            from utils import get_model
-            signature=tuple((str(path.resolve()),path.stat().st_mtime_ns,path.stat().st_size)
-                            for path in (checkpoint,initial))
-            if signature not in _VERIFIED:
-                with redirect_stdout(io.StringIO()):
-                    model=get_model(SimpleNamespace(arch=ARCH,datasets='CIFAR100'))
-                state=torch.load(checkpoint,map_location='cpu',weights_only=True)
-                model.load_state_dict(state['state_dict'],strict=True)
-                initial_state=torch.load(initial,map_location='cpu',weights_only=True)
-                model.load_state_dict(initial_state,strict=True)
-                _VERIFIED[signature]=dict(checkpoint_sha256=sha256(checkpoint),
-                                          initial_sha256=sha256(initial),
-                                          parameter_count=sum(p.numel() for p in model.parameters()))
-            record.update(_VERIFIED[signature])
-        record.update(status='complete',detail='Protocol, final metrics and architecture checkpoints verified',
-                      final_accuracy_pct=accuracy,final_test_loss=curves['test loss'][-1],
-                      training_hours=sum(curves['time'])/3600,log_sha256=sha256(log),
-                      checkpoint_sha256=record.get('checkpoint_sha256') or sha256(checkpoint))
-    except LOAD_ERRORS as error:
-        record.update(status='invalid',detail=str(error))
-    return record
+        base_loss,base_acc=evaluate(model,loader,device)
+        rows.append(dict(radius=0.,direction=-1,loss=base_loss,accuracy=base_acc,
+                         loss_increase=0.,accuracy_drop_pp=0.,effective_norm=0.))
+        for k in range(directions):
+            u=make_direction(params,seed+k)
+            norm=tensor_norm(u)
+            if not math.isclose(norm,1.,rel_tol=1e-6,abs_tol=1e-6):raise ValueError('Direction is not globally unit length')
+            direction_hashes.append(tensor_digest(u))
+            for radius in radii:
+                for p,w,v in zip(params,original,u):p.copy_(w).add_(v,alpha=radius)
+                effective=tensor_norm([p-w for p,w in zip(params,original)])
+                if not math.isclose(effective,radius,rel_tol=5e-4,abs_tol=1e-6):
+                    raise ValueError('Applied perturbation does not have the requested global L2 norm')
+                loss,acc=evaluate(model,loader,device)
+                if any(not torch.equal(b,w) for b,w in zip(buffers,original_buffers)):
+                    raise ValueError('Evaluation changed a model buffer')
+                rows.append(dict(radius=radius,direction=k,loss=loss,accuracy=acc,
+                                 loss_increase=loss-base_loss,accuracy_drop_pp=base_acc-acc,
+                                 effective_norm=effective))
+                norm_records.append(dict(direction=k,radius=radius,direction_norm=norm,effective_norm=effective))
+                for p,w in zip(params,original):p.copy_(w)
+            del u
+    finally:
+        for p,w in zip(params,original):p.copy_(w)
+        for b,w in zip(buffers,original_buffers):b.copy_(w)
+        restored=all(torch.equal(p,w) for p,w in zip(params,original))
+        buffers_restored=all(torch.equal(b,w) for b,w in zip(buffers,original_buffers))
+        if audit is not None:
+            audit.update(parameters_restored=restored,buffers_restored=buffers_restored,
+                         parameter_gradients_absent=all(p.grad is None for p in params),
+                         direction_sha256=direction_hashes,perturbation_norms=norm_records)
+    return rows
 
 
-def initial_fingerprint(path):
-    """Hash tensors, not serialization details, to compare model initializations."""
-    import torch
-    signature=(str(path.resolve()),path.stat().st_mtime_ns,path.stat().st_size)
-    if signature not in _INITIALS:
-        state=torch.load(path,map_location='cpu',weights_only=True)
-        if not isinstance(state,dict) or not state or not all(torch.is_tensor(v) for v in state.values()):
-            raise ValueError('Initial checkpoint is not a tensor state dictionary')
-        digest=hashlib.sha256()
-        for name in sorted(state):
-            tensor=state[name].detach().cpu().contiguous()
-            digest.update(json.dumps([name,str(tensor.dtype),list(tensor.shape)]).encode())
-            digest.update(tensor.numpy().tobytes())
-        _INITIALS[signature]=digest.hexdigest()
-    return _INITIALS[signature]
+def write_csv(path,rows):
+    with Path(path).open('w',newline='') as stream:
+        writer=csv.DictWriter(stream,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
 
 
-def seed_results(records, seeds):
-    results=[]
-    for seed in seeds:
-        row=dict(seed=seed,status='pending',initialization_match=None,
-                 sam_reference=None,sam_large=None,fsam_reference=None,fsam_large=None,
-                 sam_drop_pp=None,fsam_drop_pp=None,robustness_advantage_pp=None,
-                 baseline_fsam_minus_sam_pp=None,large_fsam_minus_sam_pp=None)
-        runs={(r['optimizer'],r['rho']):r for r in records if r['seed']==seed and r['status']=='complete'}
-        if len(runs)==4:
-            quartet=[runs[(opt,rho)] for opt in OPTIMIZERS for rho in RADII]
-            if len({r.get('data_root') for r in quartet})!=1 or not quartet[0].get('data_root'):
-                row['status']='invalid_data_match'
-            elif len({r.get('checkpoint_sha256') for r in quartet})!=4:
-                row['status']='invalid_checkpoint_reuse'
-            elif any(tuple(r.get('source_sha256',{}).get(k) for k in TRAINING_SOURCES)!=
-                     tuple(quartet[0].get('source_sha256',{}).get(k) for k in TRAINING_SOURCES) for r in quartet):
-                row['status']='invalid_source_match'
-            else:
-                try:
-                    same=len({initial_fingerprint(Path(r['directory'])/'checkpoints/0.pt') for r in quartet})==1
-                    row['initialization_match']=same
-                    row['status']='complete' if same else 'invalid_initialization'
-                except LOAD_ERRORS:
-                    row.update(status='invalid_initialization',initialization_match=False)
-                if row['status']=='complete':
-                    a=runs[('SAM',.2)]['final_accuracy_pct'];b=runs[('SAM',.4)]['final_accuracy_pct']
-                    c=runs[('FriendlySAM',.2)]['final_accuracy_pct'];d=runs[('FriendlySAM',.4)]['final_accuracy_pct']
-                    row.update(sam_reference=a,sam_large=b,fsam_reference=c,fsam_large=d,
-                               sam_drop_pp=a-b,fsam_drop_pp=c-d,robustness_advantage_pp=(a-b)-(c-d),
-                               baseline_fsam_minus_sam_pp=c-a,large_fsam_minus_sam_pp=d-b)
-        results.append(row)
-    return results
+def summarize(rows,radii,directions):
+    methods=list(dict.fromkeys(r['optimizer'] for r in rows))
+    expected={(0.,-1)}|{(radius,k) for radius in radii for k in range(directions)}
+    summaries=[]
+    for opt in methods:
+        values=[r for r in rows if r['optimizer']==opt]
+        if len(values)!=len(expected) or {(r['radius'],r['direction']) for r in values}!=expected:
+            raise ValueError('Missing or duplicate optimizer/radius/direction measurements')
+        for radius in [0.]+list(radii):
+            found=[r for r in values if r['radius']==radius]
+            summary=dict(optimizer=opt,radius=radius,n_directions=0 if radius==0 else len(found))
+            for field in ['loss','accuracy','loss_increase','accuracy_drop_pp']:
+                x=[r[field] for r in found]
+                summary[field+'_mean']=mean(x)
+                summary[field+'_sd']=stdev(x) if len(x)>1 else None
+            summaries.append(summary)
+    if not {'SAM','F-SAM'}<=set(methods):raise ValueError('SAM and F-SAM are both required')
+    paired=[]
+    for k in range(directions):
+        changes={opt:mean(r['loss_increase'] for r in rows if r['optimizer']==opt and r['direction']==k)
+                 for opt in ('SAM','F-SAM')}
+        paired.append(dict(direction=k,sam_mean_loss_increase=changes['SAM'],
+                           fsam_mean_loss_increase=changes['F-SAM'],
+                           sam_minus_fsam_mean_loss_increase=changes['SAM']-changes['F-SAM']))
+    effects=[r['sam_minus_fsam_mean_loss_increase'] for r in paired]
+    effect=mean(effects)
+    result=dict(hypothesis=HYPOTHESIS,primary_effect=effect,
+                directional_sample_sd=stdev(effects) if len(effects)>1 else None,
+                decision='descriptive_support' if effect>0 else ('no_observed_advantage' if effect==0 else 'not_supported'),
+                unit='cross-entropy units per test example',training_seed_count=1,
+                statistical_significance_assessed=False,
+                scope='Conditional on the saved checkpoint pair, selected test images, directions and radii')
+    return summaries,paired,result
 
 
-def summarize(rows):
-    effects=[r['robustness_advantage_pp'] for r in rows if r['status']=='complete']
-    mean=statistics.mean(effects) if effects else None
-    sd=statistics.stdev(effects) if len(effects)>1 else None
-    low=high=None
-    if len(effects)>=3 and sd>0:
-        from scipy.stats import t
-        margin=float(t.ppf(.975,len(effects)-1))*sd/math.sqrt(len(effects))
-        low,high=mean-margin,mean+margin
-    decision='pending'
-    if rows and len(effects)==len(rows):
-        if low is not None:
-            decision='supports_H3' if low>0 else ('opposes_H3' if high<0 else 'inconclusive')
+def audit_checkpoints(paths,arch,data_root):
+    """Reuse the existing H1 protocol verifier without writing to its outputs."""
+    import evaluate_h1 as h1
+    records=[]
+    for label,path in paths.items():
+        path=Path(path).resolve();opt='FriendlySAM' if label=='F-SAM' else label
+        config=json.loads((path.parent.parent/'run_config.json').read_text())
+        if config.get('dataset')!='SVHN' or config.get('model')!=arch:raise ValueError(f'{label}: dataset/architecture mismatch')
+        seed=config['seed']
+        root=path.parents[5]
+        if h1.run_directory(root,opt,seed,arch).resolve()!=path.parent.parent:
+            raise ValueError('Checkpoint path does not match the documented H1 training configuration')
+        record=h1.inspect_run(root,opt,seed,model=arch)
+        if record['status']!='complete':raise ValueError(f'{label}: {record["detail"]}')
+        if Path(record['data_root']).resolve()!=Path(data_root).resolve():raise ValueError('Evaluation and training data roots differ')
+        config_fields={key:config.get(key) for key in h1.expected_config(opt,seed,arch)}
+        records.append(dict(label=label,checkpoint=str(path),training_config=config_fields,
+                            initial_checkpoint=str(path.parent/'0.pt'),
+                            initial_sha256=sha256(path.parent/'0.pt'),**record))
+    if len({r['seed'] for r in records})!=1:raise ValueError('Training seeds must match within architecture')
+    if len({r['checkpoint_sha256'] for r in records})!=len(records):raise ValueError('Checkpoint contents must be distinct')
+    pairs=h1.paired_results(records,[records[0]['seed']],[arch])
+    required=[r for r in pairs if r['treatment'] in ('FriendlySAM','SAM') and
+              (r['baseline']=='SAM' or 'SGD' in paths)]
+    if any(r['status']!='complete' for r in required):raise ValueError('Saved initial tensors or training-data provenance do not match')
+    for r in records:r.pop('curves',None)
+    return records
+
+
+def verify_full_test(model,loader,device,trained):
+    """Keep H3 precision fixed; reproduce a historical log under its precision."""
+    loss,acc=evaluate(model,loader,device)
+    def matches(loss,acc):
+        return (abs(acc-trained['final_test_accuracy_pct'])<=.001 and
+                abs(loss-trained['final_test_loss'])<=1e-5)
+    result=dict(loss=loss,accuracy_pct=acc,matches_log=matches(loss,acc))
+    if not result['matches_log']:
+        if str(device).startswith('cuda') and not torch.backends.cudnn.allow_tf32:
+            original=torch.backends.cudnn.allow_tf32
+            try:
+                torch.backends.cudnn.allow_tf32=True
+                old_loss,old_acc=evaluate(model,loader,device)
+            finally:
+                torch.backends.cudnn.allow_tf32=original
+            if not matches(old_loss,old_acc):
+                raise ValueError('Full-test measurements do not reproduce the training log under either precision setting')
+            result['historical_precision_verification']=dict(cudnn_allow_tf32=True,
+                loss=old_loss,accuracy_pct=old_acc,matches_log=True)
+            result['precision_note']=('The training-log accuracy is reproduced with historical TF32 convolutions. '
+                                      'H3 measurements consistently keep TF32 disabled.')
         else:
-            decision='preliminary_support' if mean>0 else ('no_observed_difference' if mean==0 else 'preliminary_not_supported')
-    return dict(protocol=PROTOCOL,hypothesis=HYPOTHESIS,decision=decision,
-                n_requested_seeds=len(rows),n_complete_seeds=len(effects),mean_robustness_advantage_pp=mean,
-                sample_sd_pp=sd,ci95_low_pp=low,ci95_high_pp=high,
-                statistical_interval_assessed=low is not None,
-                primary_endpoint='(SAM accuracy at rho=.2 minus at .4) minus (F-SAM accuracy at .2 minus at .4)',
-                statistical_unit='Matched quartet of four trained models per independent training seed',
-                scope='Two fixed radii on standard-depth WRN-28-10; final epoch; CIFAR-100',
-                assumptions='Inference assumes independent training seeds and approximately normal paired radius-response differences. '
-                            'The interval describes training variability conditional on this fixed test set. '
-                            'It is estimated only with at least three complete seeds and nonzero sample SD.')
+            raise ValueError('Full-test measurements do not reproduce the training log')
+    result['checkpoint_validated']=True
+    return result
 
 
-def write_csv(path,rows,fields=None):
-    with open(path,'w',newline='') as stream:
-        writer=csv.DictWriter(stream,fieldnames=fields or list(rows[0]),extrasaction='ignore')
-        writer.writeheader();writer.writerows(rows)
-
-
-def figures(records,seeds,output):
-    available=[r for r in records if r['status']=='complete']
-    # Remove only this script's old figures, so pending studies cannot show stale results.
-    names=('H3_radius_accuracy.png','H3_radius_drop.png','H3_learning_curves.png')
-    for name in names:(output/name).unlink(missing_ok=True)
-    if not available:return []
+def plot_results(summary,output):
     os.environ.setdefault('MPLCONFIGDIR','/tmp/fsam-h3-matplotlib')
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
-    colors={'SAM':'#2878b5','FriendlySAM':'#e28c26'}
-    fig,ax=plt.subplots(figsize=(7,5))
-    for opt in OPTIMIZERS:
-        means=[];errors=[]
-        for rho in RADII:
-            values=[r['final_accuracy_pct'] for r in available if r['optimizer']==opt and r['rho']==rho]
-            means.append(statistics.mean(values) if values else math.nan)
-            errors.append(statistics.stdev(values) if len(values)>1 else 0)
-        ax.plot(RADII,means,'o-',label=LABELS[opt],color=colors[opt])
-        for rho,mean,error in zip(RADII,means,errors):
-            if math.isfinite(mean):
-                if error:ax.errorbar(rho,mean,yerr=error,capsize=4,color=colors[opt])
-    ax.set(xlabel='Training perturbation radius rho',ylabel='Final CIFAR-100 test accuracy (%)',
-           title='H3: WRN-28-10 radius response',xticks=RADII,xlim=(.17,.43))
-    ax.grid(alpha=.25);ax.legend()
-    fig.text(.04,.02,'Available completed runs; error bars = training-seed SD when n > 1. Missing radii are not zero.',fontsize=8)
-    fig.tight_layout(rect=(0,.04,1,1));fig.savefig(output/names[0],dpi=300);plt.close(fig)
-    produced=[names[0]]
-    valid=[r for r in seeds if r['status']=='complete']
-    if valid:
-        fig,ax=plt.subplots(figsize=(6,4.5))
-        for index,(key,opt) in enumerate([('sam_drop_pp','SAM'),('fsam_drop_pp','FriendlySAM')]):
-            values=[r[key] for r in valid];mean=statistics.mean(values)
-            sd=statistics.stdev(values) if len(values)>1 else None
-            ax.bar(index,mean,yerr=sd,capsize=4,color=colors[opt])
-            ax.annotate(f'{mean:+.3f} pp',(index,mean),xytext=(0,7 if mean>=0 else -15),
-                        textcoords='offset points',ha='center')
-        ax.set(xticks=[0,1],xticklabels=['SAM','F-SAM'],ylabel='Accuracy at rho=.2 minus accuracy at rho=.4 (pp)',
-               title=f'Radius-induced accuracy change; n={len(valid)} seeds')
-        ax.axhline(0,color='black',linewidth=.8);ax.margins(y=.25);ax.grid(axis='y',alpha=.25)
-        fig.tight_layout();fig.savefig(output/names[1],dpi=300);plt.close(fig);produced.append(names[1])
-    fig,axes=plt.subplots(1,2,figsize=(11,4.5))
-    for row in available:
-        label=f"{LABELS[row['optimizer']]}, rho={row['rho']}, seed={row['seed']}"
-        style='-' if row['rho']==.2 else '--'
-        axes[0].plot(range(1,201),[100*(1-v) for v in row['curves']['test err']],style,
-                     color=colors[row['optimizer']],label=label,alpha=.8)
-        axes[1].plot(range(1,201),row['curves']['train loss'],style,color=colors[row['optimizer']],label=label,alpha=.8)
-    for ax,ylabel in zip(axes,['Test accuracy (%)','Training cross-entropy']):
-        ax.set(xlabel='Epoch',ylabel=ylabel);ax.grid(alpha=.25);ax.legend(fontsize=7)
-    fig.tight_layout();fig.savefig(output/names[2],dpi=300);plt.close(fig);produced.append(names[2])
-    return produced
+    colors={'SGD':'#777777','SAM':'#2878b5','F-SAM':'#e28c26'}
+    for metric,ylabel,name in [('loss_increase','Mean change in cross-entropy','H3_loss_increase.png'),
+                               ('accuracy_drop_pp','Mean accuracy drop (percentage points)','H3_accuracy_drop.png')]:
+        fig,ax=plt.subplots(figsize=(7,4.8))
+        for opt in dict.fromkeys(r['optimizer'] for r in summary):
+            found=sorted([r for r in summary if r['optimizer']==opt],key=lambda r:r['radius'])
+            ax.errorbar([r['radius'] for r in found],[r[metric+'_mean'] for r in found],
+                        yerr=[r[metric+'_sd'] or 0. for r in found],fmt='o-',capsize=3,
+                        label=opt,color=colors[opt])
+        ax.axhline(0,color='black',linewidth=.7);ax.set(xlabel='Global L2 weight-perturbation radius',ylabel=ylabel)
+        ax.grid(alpha=.25);ax.legend();ax.ticklabel_format(axis='y',style='sci',scilimits=(-3,3))
+        fig.text(.03,.015,'Error bars: SD across random directions, conditional on a single trained model; no significance test.',fontsize=8)
+        fig.tight_layout(rect=(0,.045,1,1));fig.savefig(output/name,dpi=300);plt.close(fig)
 
 
-def write_report(records,rows,summary,args,plots):
-    def fmt(v):return 'pending' if v is None else f'{v:.3f}'
-    text=['# H3: robustness to perturbation radius across architectures','',f'> **H3:** {HYPOTHESIS}','',
-          '## Conclusion','',f"**{DECISIONS[summary['decision']]}**.",'',
-          f"Verified seed comparisons: {summary['n_complete_seeds']}/{summary['n_requested_seeds']}.",'']
-    if summary['mean_robustness_advantage_pp'] is None:
-        text += ['The primary robustness effect is not yet available.','']
-    else:
-        text += [f"Mean robustness advantage: **{summary['mean_robustness_advantage_pp']:+.3f} pp**.",'']
-    if summary['ci95_low_pp'] is not None:
-        text += [f"95% paired t interval: [{summary['ci95_low_pp']:.3f}, {summary['ci95_high_pp']:.3f}] pp. "
-                 f"Training-seed SD: {summary['sample_sd_pp']:.3f} pp.",'']
-    else:
-        text += ['No training-seed confidence interval is available. One seed is a descriptive comparison; '
-                 'three or more complete seeds with nonzero sample SD are needed for this report’s interval.','']
-    text += ['A reference-radius accuracy advantage alone does not test radius robustness. Missing larger-radius '
-             'runs leave H3 pending. No result is inferred from a different architecture or the previous H3 study.','',
-             '## Rationale and hypothesis construction','',
-             'Li et al. report reduced radius sensitivity in Section 6.3.2 and show ResNet-18 training curves '
-             'in Appendix A6. Their paper already evaluates WRN-28-10 at its usual radius. This experiment '
-             'extends the radius-change comparison to WRN-28-10, rather than claiming its first evaluation '
-             'with F-SAM. The prediction is restricted to increasing rho from 0.2 to 0.4.','',
-             'For method m and seed i, define D(m,i) = accuracy(m,i,0.2) − accuracy(m,i,0.4). '
-             'The primary effect is T(i) = D(SAM,i) − D(F-SAM,i). Positive T means that F-SAM retains '
-             'more accuracy under the prescribed increase in radius. This also equals the F-SAM–SAM '
-             'accuracy gap at 0.4 minus that gap at 0.2. Negative drops mean accuracy improved; they '
-             'are retained rather than clipped to zero.','',
-             '## Fixed protocol','',
-             'Standard-depth WideResNet-28-10 (four residual units in each of three groups), CIFAR-100 '
-             'train/test splits 50,000/10,000; SAM and F-SAM at rho 0.2 and 0.4. Each configuration '
-             'starts from random weights and trains 200 epochs with batch 128, LR 0.05, cosine schedule, '
-             'momentum 0.9, weight decay 0.001, flipping, cropping, normalization and Cutout. F-SAM sigma '
-             'is 1 and lambda is 0.9, fixed across radii. No pretrained initialization. Final epoch is '
-             'the selected endpoint. The radius is used during training; each radius requires a separate run.','',
-             'The architecture key is `WideResNet28x10Standard`. The older key `WideResNet28x10` adds '
-             'an extra residual unit per group; its historical checkpoints are preserved but excluded '
-             'from this standard-depth study. H3 uses a separate training root and protocol metadata.','',
-             '## Run status and measured results','',
-             '| Seed | Optimizer | Radius | Status | Final test accuracy (%) | Test loss | Training hours |',
-             '| --- | --- | --- | --- | --- | --- | --- |']
-    for r in records:
-        text.append(f"| {r['seed']} | {LABELS[r['optimizer']]} | {r['rho']:.1f} | {r['status']} | "
-                    f"{fmt(r['final_accuracy_pct'])} | {fmt(r['final_test_loss'])} | {fmt(r['training_hours'])} |")
-    text += ['', 'Training hours exclude validation, checkpointing and other overhead.', '',
-             '| Seed | SAM drop (pp) | F-SAM drop (pp) | T: SAM drop − F-SAM drop (pp) | Initialization match | Status |',
-             '| --- | --- | --- | --- | --- | --- |']
-    for r in rows:
-        initialization='pending' if r['initialization_match'] is None else str(r['initialization_match'])
-        text.append(f"| {r['seed']} | {fmt(r['sam_drop_pp'])} | {fmt(r['fsam_drop_pp'])} | "
-                    f"{fmt(r['robustness_advantage_pp'])} | {initialization} | {r['status']} |")
-    for name in plots:
-        link=os.path.relpath(args.output_dir/name,args.report.parent)
-        text += ['',f'![{name}]({link})','']
-    text += ['', '## Writing the results','',
-             'After completing all four configurations for each requested seed, use: “On WRN-28-10, '
-             'increasing rho from 0.2 to 0.4 changed SAM accuracy from [a]% to [b]% and F-SAM '
-             'accuracy from [c]% to [d]%. The corresponding drops were [D_SAM] and [D_FSAM] '
-             'percentage points. F-SAM’s radius-robustness advantage was [T] pp across [n] '
-             'training seeds [with a 95% paired interval of L to U, when estimable]. These '
-             'results [provide preliminary support / support / are inconclusive / oppose] H3.” '
-             'Replace every bracket using measured values.','',
-             'If T is positive for one seed, describe preliminary support for this radius increase. '
-             'If T is zero or negative, the directional prediction is not supported by that observation. '
-             'With an estimated interval, an interval above zero supports H3, below zero opposes it, '
-             'and one spanning zero is inconclusive, conditional on the statistical assumptions. '
-             'Do not substitute a favorable single-radius accuracy gap for the primary interaction.','',
-             '## Limits and reproducibility','',summary['assumptions'],'',
-             'The reference radius is fixed, not assumed optimal for WRN. A two-radius test does not '
-             'establish low sensitivity over a full radius sweep, all architectures, or all datasets. '
-             'This is a controlled extension, not a bit-for-bit reproduction of the published numbers. '
-             'Settings must not be changed after inspecting test results. The inherited trainer evaluates '
-             'the test set each epoch; disclose this and use the final checkpoint, not historical '
-             '`best_prec1`. A training-derived validation split would strengthen a future confirmatory study.','',
-             'The statistical unit is one independent seed’s matched quartet, not four independent '
-             'replications or 10,000 independent training trials. The analyzer verifies metadata, '
-             '200 completed epochs, optimizer settings, cosine trace, final metrics, strict checkpoint '
-             'shapes, distinct final weights, and identical initial tensors across all four runs. '
-             'Matching initialization and saved settings do not independently reconstruct historical '
-             'minibatch order or augmentation draws.','',
-             f"See [H3_README.md](H3_README.md). Machine-readable outputs: `{args.output_dir}`. "
-             'No training or dataset download is launched by this report command.','',
-             '## References','',
-             '- [Li et al. (2024), Friendly Sharpness-Aware Minimization, Sections 6.1 and 6.3.2 and Appendix A6](https://arxiv.org/html/2403.12350v1).',
-             '- [Wide Residual Networks: original depth and group construction](https://github.com/szagoruyko/wide-residual-networks/blob/master/models/wide-resnet.lua).','']
-    args.report.parent.mkdir(parents=True,exist_ok=True)
-    args.report.write_text('\n'.join(text))
+def write_report(config,summary,result,output):
+    descriptions={'descriptive_support':'Descriptive support for H3 for this checkpoint pair',
+                  'not_supported':'H3 is not supported by the measured signed loss changes',
+                  'no_observed_advantage':'No observed loss-sensitivity advantage'}
+    fmt=lambda v:'not estimable' if v is None else f'{v:.10f}'
+    text=[f'# H3: {config["arch"]} on SVHN','',f'> **H3:** {HYPOTHESIS}','',
+          f'**{descriptions[result["decision"]]}**. The primary SAM minus F-SAM effect is '
+          f'**{result["primary_effect"]:+.10f} cross-entropy units**.','',
+          'This is a descriptive, within-architecture comparison of one training seed. '
+          f"The {config['directions']} perturbation directions are conditional repeats, not independent training repetitions.",'',
+          '## Protocol','',
+          ('Fixed main protocol.' if config['fixed_main_protocol'] else 'Validation or exploratory configuration; excluded from the combined main report.'),'',
+          f"Existing SGD/SAM/F-SAM models as available; {len(config['subset_indices'])} fixed SVHN test images; "
+          f"evaluation seed {config['seed']}; {config['directions']} matched Gaussian directions; "
+          f"global L2 radii {config['radii']}; batch {config['batch_size']}. "
+          'All registered parameters, including biases and BatchNorm affine parameters, are perturbed. '
+          'BatchNorm buffers remain fixed; dropout is disabled. Each radius starts from the original weights. '
+          'Loss changes retain their signs. No training, backward pass or optimizer step is performed.','',
+          'Preprocessing matches H1: ToTensor and mean/std (0.5,0.5,0.5). The primary endpoint averages '
+          f"SAM loss increase minus F-SAM loss increase equally over {len(config['radii'])} nonzero radii and "
+          f"{config['directions']} directions. SGD is a secondary reference. Checkpoints are the final 200-epoch models.",'',
+          '## Baselines and provenance','',
+          '| Optimizer | Subset accuracy (%) | Subset CE | Full-test accuracy (%) | Logged final accuracy (%) |',
+          '| --- | --- | --- | --- | --- |']
+    for r in summary:
+        if r['radius']!=0:continue
+        record=next(a for a in config['checkpoint_audit'] if a['label']==r['optimizer'])
+        full=config['full_test_verification'].get(r['optimizer'],{})
+        text.append(f"| {r['optimizer']} | {r['accuracy_mean']:.4f} | {r['loss_mean']:.8f} | "
+                    f"{full.get('accuracy_pct','not run')} | {record['final_test_accuracy_pct']:.4f} |")
+    for label,full in config['full_test_verification'].items():
+        if 'precision_note' in full:
+            text += ['',f"{label} baseline precision check: {full['precision_note']} "
+                     f"Historical-precision full accuracy: {full['historical_precision_verification']['accuracy_pct']:.6f}%."]
+    text += ['', '| Radius | Optimizer | Mean loss change | Directional SD | Mean accuracy drop (pp) |',
+             '| --- | --- | --- | --- | --- |']
+    for r in summary:
+        if r['radius']==0:continue
+        text.append(f"| {r['radius']} | {r['optimizer']} | {fmt(r['loss_increase_mean'])} | "
+                    f"{fmt(r['loss_increase_sd'])} | {r['accuracy_drop_pp_mean']:.5f} |")
+    text += ['', '![Loss sensitivity](H3_loss_increase.png)','',
+             '![Accuracy sensitivity](H3_accuracy_drop.png)','',
+             '## Interpretation','',
+             f"Mean paired directional contrast: {result['primary_effect']:+.10f}; "
+             f"directional sample SD: {fmt(result['directional_sample_sd'])}. "
+             'These are signed changes in cross-entropy units per example, not percentages or percentage points. '
+             'A positive contrast favors H3 under this fixed protocol; a negative contrast does not. '
+             'Report per-radius patterns and magnitude along with the overall sign. Negative loss changes '
+             'mean that sampled perturbations improved loss and are not clipped.','',
+             'This experiment measures one-sided random-direction sensitivity, not adversarial maximization '
+             'or a Hessian spectrum. Appendix A7 of the F-SAM paper motivates a complementary landscape '
+             'analysis, but this is not its exact reproduction. Global radii are parameterization-dependent; '
+             'raw effects must not rank different architectures by intrinsic flatness. Small effects can '
+             'depend on the finite sample of directions, test subset and floating-point precision. '
+             'No statistical significance or consistent advantage over training seeds is claimed.','',
+             '## Reproducibility and checks','',
+             f"Measured evaluation runtime: {config['evaluation_seconds']:.2f} s (including requested full-test verification). "
+             f"End-to-end runtime including auditing and plotting: {config['total_seconds']:.2f} s. "
+             f"Device: {config['device_name']}. Precision: float32 weights and inputs; TF32 disabled; "
+             'deterministic algorithms enabled. Cross-entropy batch totals are accumulated in Python double precision.','',
+             'Verified checkpoints and metadata, matching initialization, same subset and direction hashes '
+             'across optimizers, requested perturbation norms, unchanged BatchNorm buffers, exact parameter '
+             'restoration, absent gradients, and unchanged checkpoint SHA256 hashes. Configuration, indices, '
+             'hashes and detailed checks are in `config.json`; per-model measurements are in '
+             '`direction_results.csv` and the primary paired effects in `paired_directions.csv`.','']
+    for record in config['checkpoint_audit']:
+        text += [f"- {record['label']}: `{record['checkpoint']}`; training seed {record['seed']}; "
+                 f"checkpoint SHA256 `{record['checkpoint_sha256']}`."]
+    text += ['', 'The evaluator uses the existing H1 protocol audit. Saved settings and matching initial '
+             'weights do not reconstruct historical augmentation or minibatch-order trajectories. '
+             'The checkpoint files and trainer are unchanged.','',
+             '[Friendly Sharpness-Aware Minimization, Appendix A7](https://arxiv.org/html/2403.12350v1).','']
+    (output/'H3_REPORT.md').write_text('\n'.join(text))
+
+
+
+
+def plot_combined_results(studies, output):
+    os.environ.setdefault('MPLCONFIGDIR','/tmp/fsam-h3-matplotlib')
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    colors={'SGD':'#777777','SAM':'#2878b5','F-SAM':'#e28c26'}
+    labels={'resnet18':'ResNet-18','VGG16BN':'VGG16-BN'}
+    names=[]
+    for metric,ylabel,name in [('loss_increase','Mean signed change in cross-entropy','H3_loss_increase.png'),
+                               ('accuracy_drop_pp','Mean accuracy drop (percentage points)','H3_accuracy_drop.png')]:
+        fig,axes=plt.subplots(1,len(studies),figsize=(12,4.7),squeeze=False)
+        for ax,(_,config,_,summary) in zip(axes[0],studies):
+            for opt in ('SGD','SAM','F-SAM'):
+                found=sorted([r for r in summary if r['optimizer']==opt],key=lambda r:float(r['radius']))
+                ax.errorbar([float(r['radius']) for r in found],
+                            [float(r[metric+'_mean']) for r in found],
+                            yerr=[float(r[metric+'_sd'] or 0) for r in found],
+                            fmt='o-',capsize=3,label=opt,color=colors[opt])
+            ax.set(title=labels[config['arch']],xlabel='Global L2 weight-perturbation radius',ylabel=ylabel)
+            ax.axhline(0,color='black',linewidth=.7);ax.grid(alpha=.25)
+            if metric=='loss_increase':ax.ticklabel_format(axis='y',style='sci',scilimits=(-3,3))
+        handles,legend_labels=axes[0][0].get_legend_handles_labels()
+        fig.legend(handles,legend_labels,loc='upper center',ncol=3,bbox_to_anchor=(.5,1.01))
+        fig.text(.03,.015,'Error bars: SD across 10 matched directions, conditional on saved weights; independent panel scales; no significance test.',fontsize=8)
+        fig.tight_layout(rect=(0,.055,1,.91))
+        fig.savefig(output/name,dpi=300);plt.close(fig);names.append(name)
+    return names
+
+
+def write_combined_report(directories, report=Path('H3_REPORT.md')):
+    studies=[]
+    for directory in map(Path,directories):
+        config=json.loads((directory/'config.json').read_text())
+        result=json.loads((directory/'result.json').read_text())
+        if config['status']!='complete' or not config['fixed_main_protocol']:
+            raise ValueError('Combined report requires complete main-protocol results')
+        with (directory/'summary.csv').open(newline='') as stream:summary=list(csv.DictReader(stream))
+        studies.append((directory,config,result,summary))
+    if [c['arch'] for _,c,_,_ in studies]!=['resnet18','VGG16BN']:
+        raise ValueError('Combine ResNet-18 first and VGG16-BN second')
+    if studies[0][1]['subset_indices']!=studies[1][1]['subset_indices']:
+        raise ValueError('The architecture reports must use the same test subset')
+    decisions=[r['decision'] for _,_,r,_ in studies]
+    if all(v=='descriptive_support' for v in decisions):
+        conclusion='Descriptive support for H3 in both tested checkpoint pairs.'
+    elif 'descriptive_support' in decisions:
+        conclusion='Mixed evidence: H3 is not consistently supported across both tested checkpoint pairs.'
+    elif all(v=='no_observed_advantage' for v in decisions):
+        conclusion='No observed mean loss-sensitivity advantage in either checkpoint pair.'
+    else:conclusion='H3 is not supported by the measured signed loss changes across these checkpoint pairs.'
+    labels={'resnet18':'ResNet-18','VGG16BN':'VGG16-BN'}
+    artifact_root=studies[0][0].parent
+    if any(directory.parent!=artifact_root for directory,_,_,_ in studies):
+        raise ValueError('Consolidated architecture folders must share one parent')
+    figure_names=plot_combined_results(studies,artifact_root)
+    text=['# H3: post-training directional weight sensitivity','',f'> **H3:** {HYPOTHESIS}','',
+          '## Conclusion','',f'**{conclusion}**','',
+          '| Architecture | Mean SAM − F-SAM loss-change contrast | Directional SD | Descriptive decision |',
+          '| --- | --- | --- | --- |']
+    for _,c,r,_ in studies:
+        text.append(f"| {labels[c['arch']]} | {r['primary_effect']:+.10f} | {r['directional_sample_sd']:.10f} | {r['decision']} |")
+    text += ['', 'Contrasts are cross-entropy units per test example. A positive value favors H3. '
+             'The architectures are evaluated separately and are not pooled as independent training seeds. '
+             'Directional SD describes the sampled perturbations conditional on saved weights; no '
+             'statistical significance across training repetitions is claimed.','',
+             '## Study and evaluation','',
+             'This complements the F-SAM paper’s Appendix A7 landscape analysis using fixed random '
+             'weight directions rather than Hessian eigenvalues. Existing final-epoch H1 SVHN '
+             'checkpoints are reused: SGD, SAM and F-SAM for ResNet-18, then VGG16-BN. All models '
+             'were trained for 200 epochs; each architecture uses one matched training seed, recorded in its provenance. There are zero additional training '
+             'epochs, backward passes or optimizer updates.','',
+             'The primary comparison is SAM versus F-SAM; SGD is an additional reference. '
+             'A shared random subset of 2,000 SVHN test images is selected without replacement '
+             'with evaluation seed 42. Each saved model is evaluated clean and under 10 shared '
+             'Gaussian directions at global L2 radii 0.1, 0.5, 1.0 and 2.0. The same direction '
+             'is used at each radius and matched across optimizers within an architecture. '
+             'All parameters, including biases and BatchNorm affine weights, are included; '
+             'buffers are fixed. Preprocessing maps pixels to [-1,1] with mean/std (0.5,0.5,0.5).','',
+             'For each direction and radius, loss change is CE(perturbed weights) minus '
+             'CE(original weights). T is the equally weighted mean of SAM change minus F-SAM '
+             'change over the four radii and 10 directions. Signed negative changes are retained. '
+             'Inference is deterministic float32 with TF32 disabled.','',
+             '## Measured results','']
+    for directory,c,r,summary in studies:
+        name=labels[c['arch']]
+        text += [f'### {name}','', '| Optimizer | Subset accuracy (%) | Subset CE | Full-test accuracy (%) |',
+                 '| --- | --- | --- | --- |']
+        for row in summary:
+            if float(row['radius'])!=0:continue
+            full=c['full_test_verification'][row['optimizer']]
+            text.append(f"| {row['optimizer']} | {float(row['accuracy_mean']):.4f} | {float(row['loss_mean']):.8f} | {full['accuracy_pct']:.4f} |")
+        text += ['', '| Radius | SGD mean ΔCE | SAM mean ΔCE ± SD | F-SAM mean ΔCE ± SD | SAM − F-SAM |',
+                 '| --- | --- | --- | --- | --- |']
+        for radius in c['radii']:
+            group={row['optimizer']:row for row in summary if float(row['radius'])==radius}
+            a,b=group['SAM'],group['F-SAM']
+            x,y=float(a['loss_increase_mean']),float(b['loss_increase_mean'])
+            text.append(f"| {radius} | {float(group['SGD']['loss_increase_mean']):+.10f} | "
+                        f"{x:+.10f} ± {float(a['loss_increase_sd']):.10f} | "
+                        f"{y:+.10f} ± {float(b['loss_increase_sd']):.10f} | {x-y:+.10f} |")
+        sam_mean=mean(float(row['loss_increase_mean']) for row in summary if row['optimizer']=='SAM' and float(row['radius'])>0)
+        fsam_mean=mean(float(row['loss_increase_mean']) for row in summary if row['optimizer']=='F-SAM' and float(row['radius'])>0)
+        text += ['',f"Across the prescribed directions and radii, {name} had mean signed loss changes "
+                 f"of {sam_mean:+.10f} for SAM and {fsam_mean:+.10f} for F-SAM. "
+                 f"The primary contrast was **{r['primary_effect']:+.10f}**, giving **{r['decision']}** "
+                 'for this trained checkpoint pair.','']
+        if sam_mean<0 and fsam_mean<0:
+            text += ['Both average signed changes are negative: the sampled perturbations reduced '
+                     'test loss on average. This comparison ranks signed loss changes, not absolute '
+                     'sensitivity. It does not isolate curvature or demonstrate flatter minima.','']
+            if r['primary_effect']>0:
+                text += ['Here the positive contrast arises from a larger average loss decrease '
+                         'for F-SAM, rather than smaller deterioration when both losses increase. '
+                         'Retain that distinction when describing support for the predefined metric.','']
+        links=[]
+        for filename,label in [('config.json','configuration and checkpoint audit'),
+                               ('direction_results.csv','raw measurements'),('summary.csv','per-radius statistics'),
+                               ('paired_directions.csv','paired directional contrasts')]:
+            link=os.path.relpath(directory/filename,Path(report).parent)
+            links.append(f'[{label}]({link})')
+        text += ['Artifacts: '+', '.join(links)+'.','']
+    text += ['## Consolidated figures','']
+    for filename in figure_names:
+        link=os.path.relpath(artifact_root/filename,Path(report).parent)
+        text += [f'![{filename}]({link})','']
+    total=sum(c['total_seconds'] for _,c,_,_ in studies)
+    text += ['## Training provenance','',
+             'The checkpoints use the H1 protocol: batch 128; initial LR 0.05 with cosine '
+             'scheduling; momentum 0.9; weight decay 0.001. SAM/F-SAM used training radius '
+             '0.1; F-SAM used sigma 1 and lambda 0.6. Initialization tensors match across '
+             'optimizers within each architecture. These are existing final-epoch checkpoints.','']
+    for _,c,_,_ in studies:
+        for record in c.get('checkpoint_audit',[]):
+            text += [f"- **{labels[c['arch']]} / {record['label']}**, training seed {record['seed']}: "
+                     f"`{record['checkpoint']}`. SHA256: `{record['checkpoint_sha256']}`."]
+    text += ['']
+    text += ['## Runtime and implementation verification','',
+             f"Measured main-evaluation wall times, including auditing, full-test checks and plotting: "
+             +'; '.join(f"{labels[c['arch']]} {c['total_seconds']:.1f} s" for _,c,_,_ in studies)
+             +f'. Total recorded process time: **{total:.1f} s ({total/60:.2f} min)**.','',
+             'All six models also received a full 26,032-image clean evaluation and were checked '
+             'against their final training-log accuracy and loss. These full-test checks validate '
+             'checkpoint loading; the H3 sensitivity experiment still uses the fixed 2,000-image subset. '
+             'A separate smaller pilot validated integration without changing the main protocol.','',
+             'Checks verify matching initial states and training metadata, strict checkpoint loading, '
+             'shared subset indices, parameter layout and direction hashes, unit direction norms and '
+             'effective applied perturbation norms, unchanged BatchNorm buffers, exact parameter '
+             'restoration, absent gradients, and source checkpoint hashes before and after evaluation. '
+             'The original checkpoint files, trainer and optimizer implementations are unchanged.','',
+             '## Limitations and report wording','',
+             'One checkpoint pair per architecture cannot establish a consistent effect over '
+             'independent training seeds. The 10 directions measure conditional directional variability. '
+             'Different architectures have different parameterizations, so raw loss changes do not '
+             'rank their intrinsic flatness. Random one-sided changes contain both gradient and '
+             'curvature contributions; they are not worst-case sharpness or Hessian eigenvalues. '
+             'The four radii and one subset define this evaluation; small or negative changes '
+             'must be reported as observed. No radii, directions, checkpoints or architectures '
+             'were selected based on favorable outcomes.','',
+             'Use the per-architecture results paragraphs above in the report, followed by the '
+             'overall conclusion. Describe a positive contrast as descriptive support under this '
+             'fixed protocol, not statistical confirmation or a universal flatness claim. '
+             'If signs differ between architectures, retain both and report mixed evidence.','',
+             '## Reproduce and inspect','',
+             'This is the single consolidated H3 report. Completed main artifacts are stored '
+             f"under `{studies[0][0]}` and `{studies[1][0]}`. Each architecture keeps "
+             'its raw measurements, per-radius statistics, paired contrasts, result and immutable '
+             'evaluation configuration. Original command paths in configuration files record '
+             'where evaluation actually ran, before consolidation.','',
+             'Regenerate this report and the two combined figures from the saved measurements '
+             '(no inference or training):','',
+             '```bash','conda activate fsam','bash run_h3.sh report','```','',
+             'Repeat the fixed evaluation into a fresh artifact folder using the same saved checkpoints:',
+             '', '```bash','OUTPUT_ROOT=reports/h3_repeat REPORT=H3_repeat_REPORT.md bash run_h3.sh all','```','',
+             'Use `bash run_h3.sh resnet18` or `bash run_h3.sh VGG16BN` for a single architecture '
+             'with a fresh output root. `bash run_h3.sh pilot` is optional validation only. '
+             'The wrapper supports `PYTHON`, `DEVICE`, `TRAINING_SEED`, `DATA_ROOT`, `OUTPUT_ROOT` '
+             'and `REPORT`. It never starts model training. Run all repository checks with '
+             '`python -m unittest discover -s tests -v`.','',
+             'The main results retain only the completed fixed-protocol measurements. '
+             'Redundant standalone reports and architecture-specific figures were removed. '
+             f"`{artifact_root}/manifest.json` records hashes of retained raw files.",'',
+             '[Friendly Sharpness-Aware Minimization, Appendix A7](https://arxiv.org/html/2403.12350v1).','']
+    if (artifact_root/'verification_history.json').is_file():
+        history_link=os.path.relpath(artifact_root/'verification_history.json',Path(report).parent)
+        text += ['',f'[Consolidated validation and precision-check history]({history_link}). '
+                 'Pilot and interrupted-run outputs are excluded from the main results.','']
+    precision_notes=[]
+    for _,c,_,_ in studies:
+        for opt,full in c['full_test_verification'].items():
+            if 'historical_precision_verification' in full:
+                old=full['historical_precision_verification']
+                precision_notes.append(f"- {labels[c['arch']]} {opt}: H3-precision clean accuracy "
+                    f"{full['accuracy_pct']:.6f}%; historical-convolution-precision accuracy "
+                    f"{old['accuracy_pct']:.6f}%, reproducing the training log.")
+    if precision_notes:
+        text += ['', '## Baseline precision verification', '', *precision_notes, '',
+                 'These rechecks validate checkpoint provenance. H3 consistently retains its original '
+                 'TF32-disabled precision, samples, directions, radii and primary metric. '
+                 'Per-model details are recorded in config.json. No sensitivity result is '
+                 'selected using the alternative precision.','']
+    Path(report).parent.mkdir(parents=True,exist_ok=True)
+    Path(report).write_text('\n'.join(text))
+    retained=['config.json','direction_results.csv','summary.csv','paired_directions.csv','result.json']
+    manifest=dict(status='consolidated',report=str(Path(report)),
+                  report_sha256=sha256(report),figures=figure_names,architectures=[])
+    for directory,c,r,_ in studies:
+        manifest['architectures'].append(dict(architecture=c['arch'],directory=directory.name,
+            primary_effect=r['primary_effect'],decision=r['decision'],
+            file_sha256={name:sha256(directory/name) for name in retained if (directory/name).is_file()}))
+    (artifact_root/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+    # Only generated duplicates are removed; raw measurements/configuration remain intact.
+    for directory,_,_,_ in studies:
+        for filename in ['H3_REPORT.md','H3_loss_increase.png','H3_accuracy_drop.png']:
+            path=directory/filename
+            if path.resolve()!=Path(report).resolve():path.unlink(missing_ok=True)
+    print(f'H3 consolidated report: {report}; {conclusion}',flush=True)
 
 
 def main(argv=None):
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root',type=Path,default=Path('results/H3_radius'))
-    parser.add_argument('--output-dir',type=Path,default=Path('reports/h3_radius'))
-    parser.add_argument('--report',type=Path,default=Path('H3_REPORT.md'))
-    parser.add_argument('--seeds',nargs='+',type=int,default=[1])
-    parser.add_argument('--threads',type=int,default=4)
-    parser.add_argument('--no-plots',action='store_true')
-    parser.add_argument('--check-run',action='store_true')
-    parser.add_argument('--optimizer',choices=OPTIMIZERS)
-    parser.add_argument('--rho',type=float,choices=RADII)
-    args=parser.parse_args(argv)
-    if not args.seeds or len(set(args.seeds))!=len(args.seeds) or min(args.seeds)<0:
-        parser.error('Seeds must be distinct nonnegative integers')
-    if args.threads<1:parser.error('Threads must be positive')
-    # Missing-run inspection and dry-run planning need no torch/CUDA imports.
-    if any(run_directory(args.root,opt,seed,rho).exists() for opt in OPTIMIZERS for seed in args.seeds for rho in RADII):
-        import torch
-        torch.set_num_threads(args.threads)
-    if args.check_run:
-        if args.optimizer is None or args.rho is None or len(args.seeds)!=1:
-            parser.error('--check-run needs --optimizer, --rho and one seed')
-        row=inspect_run(args.root,args.optimizer,args.seeds[0],args.rho)
-        print(f"{args.optimizer} seed={args.seeds[0]} rho={args.rho}: {row['status']}: {row['detail']}")
-        return 0 if row['status']=='complete' else (3 if row['status']=='missing' else 4)
-    records=[inspect_run(args.root,opt,seed,rho) for seed in args.seeds for opt in OPTIMIZERS for rho in RADII]
-    rows=seed_results(records,args.seeds)
-    summary=summarize(rows)
-    args.output_dir.mkdir(parents=True,exist_ok=True)
-    write_csv(args.output_dir/'run_results.csv',records,[k for k in records[0] if k!='curves'])
-    write_csv(args.output_dir/'seed_results.csv',rows)
-    (args.output_dir/'summary.json').write_text(json.dumps(summary,indent=2)+'\n')
-    (args.output_dir/'run_audit.json').write_text(json.dumps(records,indent=2)+'\n')
-    plots=[] if args.no_plots else figures(records,rows,args.output_dir)
-    write_report(records,rows,summary,args,plots)
-    print(f"H3: {summary['n_complete_seeds']}/{len(rows)} verified seed comparisons; {summary['decision']}; report: {args.report}")
+    started=time.perf_counter()
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--dataset',choices=['SVHN'],default='SVHN')
+    p.add_argument('--arch',choices=['resnet18','VGG16BN'],default='resnet18')
+    p.add_argument('--sam',required=True,type=Path);p.add_argument('--fsam',required=True,type=Path)
+    p.add_argument('--sgd',type=Path)
+    p.add_argument('--data-root',type=Path,default=Path('datasets'))
+    p.add_argument('--output-dir',type=Path)
+    p.add_argument('--samples',type=int,default=2000,help='0 means all test images')
+    p.add_argument('--directions',type=int,default=10)
+    p.add_argument('--radii',nargs='+',type=float,default=[.1,.5,1.,2.])
+    p.add_argument('--seed',type=int,default=42);p.add_argument('--batch-size',type=int,default=128)
+    p.add_argument('--device',choices=['cuda','cpu'],default='cuda' if torch.cuda.is_available() else 'cpu')
+    p.add_argument('--threads',type=int,default=4)
+    p.add_argument('--verify-full-test',action='store_true')
+    args=p.parse_args(argv)
+    if args.output_dir is None:args.output_dir=Path('reports/h3')/args.arch
+    if args.samples<0 or args.directions<1 or args.batch_size<1 or args.threads<1 or args.seed<0 or any(not math.isfinite(r) or r<=0 for r in args.radii) or len(set(args.radii))!=len(args.radii):
+        p.error('Require nonnegative samples/seed, positive directions/batch/threads, and distinct positive finite radii')
+    paths={'SAM':args.sam,'F-SAM':args.fsam}
+    if args.sgd is not None:paths={'SGD':args.sgd,**paths}
+    if any(not path.is_file() for path in paths.values()):p.error('Missing checkpoint')
+    if len({path.resolve() for path in paths.values()})!=len(paths):p.error('Distinct checkpoints are required')
+    if args.output_dir.exists() and (not args.output_dir.is_dir() or any(args.output_dir.iterdir())):
+        p.error('Output directory is not empty; choose a fresh directory')
+    torch.set_num_threads(args.threads)
+    torch.backends.cudnn.benchmark=False;torch.backends.cudnn.deterministic=True
+    torch.backends.cudnn.allow_tf32=False;torch.backends.cuda.matmul.allow_tf32=False
+    torch.use_deterministic_algorithms(True)
+    if args.device=='cuda' and not torch.cuda.is_available():p.error('CUDA unavailable')
+    audit=audit_checkpoints(paths,args.arch,args.data_root)
+    transform=transforms.Compose([transforms.ToTensor(),transforms.Normalize((.5,)*3,(.5,)*3)])
+    test=datasets.SVHN(str(args.data_root/'SVHN'),split='test',download=False,transform=transform)
+    count=args.samples or len(test)
+    if count>len(test):p.error('Requested subset exceeds the test split')
+    indices=torch.randperm(len(test),generator=torch.Generator().manual_seed(args.seed))[:count].tolist()
+    loader=DataLoader(Subset(test,indices),batch_size=args.batch_size,shuffle=False,num_workers=0)
+    full_loader=DataLoader(test,batch_size=args.batch_size,shuffle=False,num_workers=0)
+    args.output_dir.mkdir(parents=True,exist_ok=False)
+    config=dict(status='running',hypothesis=HYPOTHESIS,arch=args.arch,dataset=args.dataset,
+                samples=count,directions=args.directions,radii=args.radii,seed=args.seed,batch_size=args.batch_size,
+                subset_indices=indices,checkpoint_audit=audit,full_test_verification={},measurement_checks={},
+                started_utc=datetime.now(timezone.utc).isoformat(),
+                device_name=torch.cuda.get_device_name(0) if args.device=='cuda' else 'CPU',
+                torch_version=torch.__version__,python=platform.python_version(),script_sha256=sha256(__file__),
+                command=[sys.executable,str(Path(__file__).resolve()),*(argv if argv is not None else sys.argv[1:])],
+                fixed_main_protocol=(count==2000 and args.directions==10 and args.radii==[.1,.5,1.,2.] and args.seed==42 and args.batch_size==128),
+                normalization=dict(mean=[.5]*3,std=[.5]*3),precision='float32; TF32 disabled',
+                deterministic_algorithms=True)
+    config_path=args.output_dir/'config.json'
+    config_path.write_text(json.dumps(config,indent=2)+'\n')
+    records=[];reference_directions=None;reference_layout=None
+    from utils import get_model
+    evaluation_started=time.perf_counter()
+    try:
+        for label,path in paths.items():
+            model=get_model(SimpleNamespace(arch=args.arch,datasets=args.dataset))
+            model.load_state_dict(torch.load(path,map_location='cpu',weights_only=True)['state_dict'],strict=True)
+            model.to(args.device).eval().requires_grad_(False)
+            layout=[(name,list(t.shape)) for name,t in model.named_parameters()]
+            if reference_layout is None:reference_layout=layout
+            if layout!=reference_layout:raise ValueError('Parameter ordering differs across models')
+            config['parameter_layout']=layout
+            if args.verify_full_test:
+                trained=next(r for r in audit if r['label']==label)
+                config['full_test_verification'][label]=verify_full_test(model,full_loader,args.device,trained)
+            checks={}
+            rows=measure(model,loader,args.device,args.radii,args.directions,args.seed,checks)
+            if not all(checks[k] for k in ['parameters_restored','buffers_restored','parameter_gradients_absent']):
+                raise ValueError('Model restoration or gradient check failed')
+            if reference_directions is None:reference_directions=checks['direction_sha256']
+            if checks['direction_sha256']!=reference_directions:raise ValueError('Directions differ across optimizers')
+            checks['directions_match']=True
+            expected_hash=next(r['checkpoint_sha256'] for r in audit if r['label']==label)
+            checks['checkpoint_unchanged']=sha256(path)==expected_hash
+            if not checks['checkpoint_unchanged']:raise ValueError('Source checkpoint changed')
+            config['measurement_checks'][label]=checks
+            records.extend(dict(optimizer=label,**r) for r in rows)
+            write_csv(args.output_dir/'direction_results.csv',records)
+            config_path.write_text(json.dumps(config,indent=2)+'\n')
+            print(f"{args.arch} {label}: {len(rows)} conditions complete; clean subset accuracy={rows[0]['accuracy']:.3f}%",flush=True)
+            del model
+        config['evaluation_seconds']=time.perf_counter()-evaluation_started
+        summary,paired,result=summarize(records,args.radii,args.directions)
+        write_csv(args.output_dir/'summary.csv',summary);write_csv(args.output_dir/'paired_directions.csv',paired)
+        plot_results(summary,args.output_dir)
+        config.update(status='complete',total_seconds=time.perf_counter()-started,
+                      finished_utc=datetime.now(timezone.utc).isoformat())
+        (args.output_dir/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+        config_path.write_text(json.dumps(config,indent=2)+'\n')
+        write_report(config,summary,result,args.output_dir)
+        print(f"H3 {args.arch}: T={result['primary_effect']:+.10f}; {result['decision']}; {config['total_seconds']:.1f}s",flush=True)
+    except Exception as error:
+        config.update(status='failed',error=str(error),total_seconds=time.perf_counter()-started)
+        config_path.write_text(json.dumps(config,indent=2)+'\n')
+        raise
     return 0
 
 
-if __name__=='__main__':
-    sys.exit(main())
+if __name__=='__main__':sys.exit(main())

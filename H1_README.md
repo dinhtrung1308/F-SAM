@@ -1,12 +1,12 @@
-# H4: optimizer comparison on SVHN with two architectures
+# H1: optimizer comparison on SVHN with two architectures
 
-> **H4:** Under a fixed 200-epoch training protocol on SVHN, F-SAM achieves
+> **H1:** Under a fixed 200-epoch training protocol on SVHN, F-SAM achieves
 > higher final test accuracy than SAM within each of two architectures trained
 > from scratch: ResNet-18 and VGG16-BN.
 
 SGD is an additional reference baseline. The primary comparison remains F-SAM
-versus SAM; beating SGD alone does not establish H4. This is a separate study
-from the [H3 perturbation-radius experiment](H3_README.md).
+versus SAM; beating SGD alone does not establish H1. This is a separate study
+from the [H2 perturbation-radius experiment](H2_README.md).
 
 ## 1. Scientific rationale and evaluation
 
@@ -34,7 +34,7 @@ variability. One seed per configuration gives preliminary evidence only.
 **Study history matters:** the original ResNet-18 SAM/F-SAM results were already
 available before adding VGG16-BN and SGD. This expansion is exploratory, not a
 preregistered confirmation. The original measured difference remains in the
-[report](H4_REPORT.md), even if another architecture gives a positive result.
+[report](H1_REPORT.md), even if another architecture gives a positive result.
 Do not tune settings or choose architectures based on favorable test results.
 
 ## 2. Fixed training protocol
@@ -74,9 +74,9 @@ Run commands from the repository root:
 
 ```bash
 conda activate fsam
-python -m pip install -r requirements-h4.txt
-bash -n run_h4.sh
-DRY_RUN=1 bash run_h4.sh all
+python -m pip install -r requirements-h1.txt
+bash -n run_h1.sh
+DRY_RUN=1 bash run_h1.sh all
 ```
 
 For a fresh environment, install the original `requirements.txt` first. SciPy
@@ -90,7 +90,7 @@ datasets/SVHN/test_32x32.mat
 If missing, download and start training with:
 
 ```bash
-DOWNLOAD=1 bash run_h4.sh all
+DOWNLOAD=1 bash run_h1.sh all
 ```
 
 To download without starting training:
@@ -113,10 +113,10 @@ bounding-box dataset.
 
 ```bash
 # Preview; does not train or create experiment directories
-DRY_RUN=1 bash run_h4.sh all
+DRY_RUN=1 bash run_h1.sh all
 
 # Run all missing configurations sequentially
-bash run_h4.sh all
+bash run_h1.sh all
 ```
 
 The launcher audits and skips completed valid runs. Your existing ResNet-18
@@ -131,19 +131,19 @@ You can run a smaller selection instead:
 
 ```bash
 # Only VGG16-BN, all three optimizers
-MODELS=VGG16BN bash run_h4.sh all
+MODELS=VGG16BN bash run_h1.sh all
 
 # Only ResNet-18 with SGD
-MODELS=resnet18 bash run_h4.sh sgd
+MODELS=resnet18 bash run_h1.sh sgd
 
 # One optimizer on both architectures
-bash run_h4.sh sam
-bash run_h4.sh fsam
+bash run_h1.sh sam
+bash run_h1.sh fsam
 ```
 
 Use one training command at a time. Keep the terminal and computer running;
 there are no hidden background workers. A selected-model command analyzes only
-that selection; run `python evaluate_h4.py` afterward for the full H4 report.
+that selection; run `python evaluate_h1.py` afterward for the full H1 report.
 Do not launch the default `all` command simultaneously with a subset command.
 
 Supported environment overrides: `PYTHON`, `DEVICE`, `ROOT`, `DATA_ROOT`,
@@ -151,11 +151,11 @@ Supported environment overrides: `PYTHON`, `DEVICE`, `ROOT`, `DATA_ROOT`,
 `DATA_ROOT` is the parent folder; the loader appends `SVHN`. Example:
 
 ```bash
-PYTHON=/home/trung/miniconda3/envs/fsam/bin/python DRY_RUN=1 bash run_h4.sh all
+PYTHON=/home/trung/miniconda3/envs/fsam/bin/python DRY_RUN=1 bash run_h1.sh all
 
 # Separate study root and output files
-ROOT=results_svhn_new OUTPUT_DIR=reports/h4_svhn_new REPORT=H4_new_report.md \
-  bash run_h4.sh all
+ROOT=results_svhn_new OUTPUT_DIR=reports/h1_svhn_new REPORT=H1_new_report.md \
+  bash run_h1.sh all
 ```
 
 Each run saves `run_config.json`, `log`, `checkpoints/0.pt` (initial weights),
@@ -192,9 +192,9 @@ planning estimates, not guarantees. Use actual epoch timings to refine them.
 No full new training was started during implementation.
 
 Raw benchmark measurements and limitations are in
-[`reports/h4_svhn/runtime_benchmark.json`](reports/h4_svhn/runtime_benchmark.json).
-This synthetic benchmark contains no H4 accuracy evidence. WideResNet is not
-included in the H4 training launcher. Additional seeds multiply the training work.
+[`reports/h1_svhn/runtime_benchmark.json`](reports/h1_svhn/runtime_benchmark.json).
+This synthetic benchmark contains no H1 accuracy evidence. WideResNet is not
+included in the H1 training launcher. Additional seeds multiply the training work.
 
 ## 6. Figures, results, and writing the report
 
@@ -202,26 +202,26 @@ The launcher refreshes the report after each completed run. Refresh all six
 configurations manually with:
 
 ```bash
-python evaluate_h4.py
+python evaluate_h1.py
 
 # If you trained three seeds, analyze the same seeds
-python evaluate_h4.py --seeds 1 2 3
+python evaluate_h1.py --seeds 1 2 3
 ```
 
-Use `SEEDS="1 2 3" bash run_h4.sh all` to train three seeds: **18 runs** total,
+Use `SEEDS="1 2 3" bash run_h1.sh all` to train three seeds: **18 runs** total,
 not six. Completed valid runs are skipped. Configure training seeds explicitly;
 noise repeats or architectures cannot substitute for independent training seeds.
 
-Outputs in `reports/h4_svhn/`:
+Outputs in `reports/h1_svhn/`:
 
 - `run_results.csv`: architecture, seed, optimizer, status, final accuracy/loss.
 - `pair_results.csv`: all three contrasts within each architecture and seed, with initialization checks.
 - `summary.json`: separate primary effects and training-seed SD per architecture, and overall descriptive decision.
 - `run_audit.json`: protocol checks, metric curves, and checkpoint/log hashes.
-- `H4_final_accuracy.png`: grouped comparison by architecture; missing configurations marked pending.
-- `H4_test_curves.png`: accuracy and loss curves separately for each architecture.
+- `H1_final_accuracy.png`: grouped comparison by architecture; missing configurations marked pending.
+- `H1_test_curves.png`: accuracy and loss curves separately for each architecture.
 
-[H4_REPORT.md](H4_REPORT.md) is generated from these actual artifacts. Figures
+[H1_REPORT.md](H1_REPORT.md) is generated from these actual artifacts. Figures
 show available completed runs even while other configurations are pending;
 missing results are never represented as zero accuracy. Pairwise conclusions
 require matching initial weights and data root. Metadata, exactly 200 epochs,
@@ -242,7 +242,7 @@ Suggested results sentence:
 > On [architecture], SGD, SAM, and F-SAM achieved [x]%, [y]%, and [z]% final
 > accuracy. F-SAM differed from SAM by [d] percentage points across [n] seeds
 > (sample SD [s] when n > 1). Across the two architectures, these results
-> [provide preliminary support / provide mixed evidence / do not support] H4.
+> [provide preliminary support / provide mixed evidence / do not support] H1.
 
 Fill brackets using measured outputs only. Do not select favorable seeds or
 substitute `best_prec1` for final accuracy. The inherited trainer evaluates the
@@ -255,11 +255,11 @@ tests, and a single seed cannot establish statistical superiority.
 
 - `train.py`: proper one-pass standard SGD support and scheduler compatibility;
   original two-pass SAM/F-SAM updates retained.
-- `run_h4.sh`: six configurations, architecture/optimizer selection, auditing,
+- `run_h1.sh`: six configurations, architecture/optimizer selection, auditing,
   reuse of completed runs, and report refresh.
-- `evaluate_h4.py`: architecture-aware validation, all within-architecture
+- `evaluate_h1.py`: architecture-aware validation, all within-architecture
   pairwise contrasts, separate conclusions, and plots of available results.
-- `tests/test_h4_svhn.py`: real MATLAB-loader fixtures, 10-class outputs,
+- `tests/test_h1_svhn.py`: real MATLAB-loader fixtures, 10-class outputs,
   one-pass SGD versus two-pass SAM/F-SAM, checkpoint compatibility, matching
   initialization, missing results, and mixed architecture outcomes.
 
@@ -268,7 +268,7 @@ python -m unittest discover -s tests -v
 ```
 
 Synthetic test fixtures verify implementation; they are not experimental results.
-H3 is now the separate WRN-28-10 perturbation-radius experiment; see H3_README.md.
+H2 is now the separate WRN-28-10 perturbation-radius experiment; see H2_README.md.
 
 ## References
 

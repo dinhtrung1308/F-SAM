@@ -2196,7 +2196,7 @@
         "accuracy_pct": 96.7040565457898,
         "matches_log": true
       },
-      "precision_note": "The training-log accuracy is reproduced with historical TF32 convolutions. H2 measurements consistently keep TF32 disabled.",
+      "precision_note": "The training-log accuracy is reproduced with historical TF32 convolutions. H3 measurements consistently keep TF32 disabled.",
       "checkpoint_validated": true
     },
     "F-SAM": {

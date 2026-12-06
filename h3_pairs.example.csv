@@ -1,6 +1,0 @@
-training_seed,sam,fsam
-1,results/H3_training/SAM/seed1/checkpoints/model.th,results/H3_training/FriendlySAM/seed1/checkpoints/model.th
-2,results/H3_training/SAM/seed2/checkpoints/model.th,results/H3_training/FriendlySAM/seed2/checkpoints/model.th
-3,results/H3_training/SAM/seed3/checkpoints/model.th,results/H3_training/FriendlySAM/seed3/checkpoints/model.th
-4,results/H3_training/SAM/seed4/checkpoints/model.th,results/H3_training/FriendlySAM/seed4/checkpoints/model.th
-5,results/H3_training/SAM/seed5/checkpoints/model.th,results/H3_training/FriendlySAM/seed5/checkpoints/model.th
