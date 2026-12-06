@@ -1,0 +1,16 @@
+{
+  "protocol": "H3_WRN28x10_radius_v1",
+  "hypothesis": "For WideResNet-28-10 trained on CIFAR-100 for 200 epochs, increasing the training perturbation radius from 0.2 to 0.4 produces a smaller decrease in final test accuracy with F-SAM than with SAM.",
+  "decision": "preliminary_support",
+  "n_requested_seeds": 1,
+  "n_complete_seeds": 1,
+  "mean_robustness_advantage_pp": 0.5499999999999972,
+  "sample_sd_pp": null,
+  "ci95_low_pp": null,
+  "ci95_high_pp": null,
+  "statistical_interval_assessed": false,
+  "primary_endpoint": "(SAM accuracy at rho=.2 minus at .4) minus (F-SAM accuracy at .2 minus at .4)",
+  "statistical_unit": "Matched quartet of four trained models per independent training seed",
+  "scope": "Two fixed radii on standard-depth WRN-28-10; final epoch; CIFAR-100",
+  "assumptions": "Inference assumes independent training seeds and approximately normal paired radius-response differences. The interval describes training variability conditional on this fixed test set. It is estimated only with at least three complete seeds and nonzero sample SD."
+}

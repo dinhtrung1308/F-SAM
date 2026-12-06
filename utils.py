@@ -269,7 +269,33 @@ class cifar_dataloader():
                                 num_workers=self.num_workers, pin_memory=True)     
         return train_loader, val_loader
 
+SVHN_MEAN = (0.5, 0.5, 0.5)
+SVHN_STD = (0.5, 0.5, 0.5)
+
+
+def get_datasets_svhn(args):
+    """Official cropped train/test splits; no extra data or digit-flipping augmentation."""
+    print('svhn dataset!')
+    root = os.path.join(getattr(args, 'data_root', './datasets/'), 'SVHN')
+    download = getattr(args, 'download', False)
+    normalize = transforms.Normalize(SVHN_MEAN, SVHN_STD)
+    train_transforms = [transforms.ToTensor(), normalize]
+    if getattr(args, 'cutout', False):
+        train_transforms.append(Cutout())
+    train_dataset = datasets.SVHN(root=root, split='train', download=download,
+                                 transform=transforms.Compose(train_transforms))
+    test_dataset = datasets.SVHN(root=root, split='test', download=download,
+                                transform=transforms.Compose([transforms.ToTensor(), normalize]))
+    train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True,
+                              num_workers=args.workers, pin_memory=True)
+    test_loader = DataLoader(test_dataset, batch_size=128, shuffle=False,
+                             num_workers=args.workers, pin_memory=True)
+    return train_loader, test_loader
+
+
 def get_datasets_cutout(args):
+    if args.datasets == 'SVHN':
+        return get_datasets_svhn(args)
     print ('cutout!')
     if args.datasets == 'CIFAR10':
         print ('cifar10 dataset!')
@@ -329,7 +355,7 @@ def get_model(args):
     print('Model: {}'.format(args.arch))
     
     
-    if args.datasets == 'CIFAR10' or args.datasets == 'CIFAR10_noise':
+    if args.datasets in ('CIFAR10', 'CIFAR10_noise', 'SVHN'):
         num_classes = 10
     elif args.datasets == 'CIFAR100':
         num_classes = 100

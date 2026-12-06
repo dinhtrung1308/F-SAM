@@ -1,0 +1,32 @@
+{
+  "hypothesis": "Under a fixed 200-epoch training protocol on SVHN, F-SAM achieves higher final test accuracy than SAM within each of two architectures trained from scratch: ResNet-18 and VGG16-BN. SGD is an additional reference baseline.",
+  "decision": "not_supported",
+  "by_model": {
+    "resnet18": {
+      "n_requested_pairs": 1,
+      "n_complete_pairs": 1,
+      "mean_difference_pp": -0.01152427781192955,
+      "sample_sd_pp": null,
+      "decision": "not_supported"
+    },
+    "VGG16BN": {
+      "n_requested_pairs": 1,
+      "n_complete_pairs": 1,
+      "mean_difference_pp": -0.06146281499692918,
+      "sample_sd_pp": null,
+      "decision": "not_supported"
+    }
+  },
+  "architecture_scope_complete": true,
+  "n_requested_pairs": 2,
+  "n_complete_pairs": 2,
+  "n_requested_comparisons": 6,
+  "n_complete_comparisons": 6,
+  "statistical_significance_assessed": false,
+  "primary_endpoint": "Final-epoch SVHN test accuracy; 200 epochs; paired within architecture and seed",
+  "secondary_comparisons": [
+    "F-SAM minus SGD",
+    "SAM minus SGD"
+  ],
+  "scope_note": "Architecture-specific effects; architectures are not pooled as training repetitions."
+}

@@ -30,12 +30,23 @@ bash run.sh
 ```
 
 
-## H3: robustness to unseen image corruptions
+## H3: robustness to perturbation radius
 
-See [H3_README.md](H3_README.md) for the fixed CIFAR-100-C protocol, matched
-training commands, checkpoint-pair manifest, and evaluation guide.
-[H3_REPORT.md](H3_REPORT.md) contains the hypothesis and report template.
-Run `python evaluate_h3.py --help` for options. The new benchmark study is pending.
+See [H3_README.md](H3_README.md) for the WRN-28-10 extension on CIFAR-100:
+SAM/F-SAM at radii 0.2 and 0.4, with 200 epochs per configuration.
+Run `DRY_RUN=1 bash run_h3.sh all` to preview four training runs.
+Run `bash run_h3.sh all` to train, or `python evaluate_h3.py` to refresh
+[H3_REPORT.md](H3_REPORT.md), figures and the radius-response conclusion.
+The study uses `WideResNet28x10Standard`, which corrects the historical model's
+group depth while retaining compatibility for older checkpoint users.
+
+## H4: training from scratch on SVHN
+
+See [H4_README.md](H4_README.md) for the hypothesis assessment, the distinction
+from the paper's transfer-learning experiments, and manual training commands.
+Run `DRY_RUN=1 bash run_h4.sh all` to preview SGD, SAM, and F-SAM on ResNet-18 and VGG16-BN (six configurations).
+[H4_REPORT.md](H4_REPORT.md) reports the results when available. H3 remains the
+separate WRN-28-10 perturbation-radius study.
 
 ## Citation
 If you find this work helpful, please cite:

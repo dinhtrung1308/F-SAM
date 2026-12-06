@@ -1,203 +1,239 @@
-"""Scientific invariants and synthetic integration checks; no benchmark download."""
+"""Scientific and integration checks for the WRN radius study; no full training."""
 
+import ast
 import contextlib
 import csv
 import io
 import json
+import math
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import numpy as np
 import torch
 from torch import nn
-from torch.utils.data import DataLoader, TensorDataset
-from torchvision import transforms
-
 import evaluate_h3 as h3
+import utils
+from models.wide_resnet import Block
 
 
 class TinyClassifier(nn.Module):
-    def __init__(self, prediction=0):
+    def __init__(self):
         super().__init__()
-        self.head = nn.Linear(3, 100)
-        self.inputs = []
-        with torch.no_grad():
-            self.head.weight.zero_()
-            self.head.bias.zero_()
-            self.head.bias[prediction] = 1
+        self.fc=nn.Linear(3,100)
 
-    def forward(self, images):
-        self.inputs.append(images)
-        return self.head(images.mean(dim=(2, 3)))
+    def forward(self,x):
+        return self.fc(x.mean(dim=(2,3)))
 
 
-class CleanFixture:
-    targets = [0] * 10000
-
-    def __len__(self):
-        return 10000
-
-    def __getitem__(self, index):
-        return torch.zeros(3, 32, 32), 0
-
-
-def condition_rows(seed=1):
-    rows = [dict(training_seed=seed, corruption="clean", severity=0, n_images=10000,
-                 sam_accuracy=80., fsam_accuracy=81.)]
-    for corruption in h3.CORRUPTIONS:
-        for severity in h3.SEVERITIES:
-            rows.append(dict(training_seed=seed, corruption=corruption, severity=severity,
-                             n_images=10000, sam_accuracy=10.+severity, fsam_accuracy=12.+severity))
-    return rows
-
-
-class H3Tests(unittest.TestCase):
-    def test_severity_blocks_are_selected_before_sample_truncation(self):
-        # Small spatial dimensions suffice to verify the official 10000-image block indexing.
-        images = np.zeros((50000, 1, 1, 3), dtype=np.uint8)
-        images[10000] = 255
-        first = h3.CorruptionDataset(images, [7]*10000, 1, 3)
-        second = h3.CorruptionDataset(images, [7]*10000, 2, 3)
-        self.assertEqual(len(second), 3)
-        self.assertEqual(first[0][0].max().item(), 0)
-        self.assertEqual(second[0][0].min().item(), 1)
-        self.assertEqual(second[0][1], 7)
-        self.assertEqual(second[0][0].shape, (3, 1, 1))
-
-    def test_label_alignment_and_benchmark_shape_validation(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for corruption in h3.CORRUPTIONS:
-                (root / f"{corruption}.npy").touch()
-            (root / "labels.npy").touch()
-            labels = np.tile(np.arange(10000) % 100, 5)
-            pixels = np.broadcast_to(np.uint8(0), (50000, 32, 32, 3))
-            def load(path, **kwargs):
-                return labels if Path(path).name == "labels.npy" else pixels
-            with patch.object(h3.np, "load", side_effect=load):
-                arrays, hashes = h3.load_benchmark(root, labels[:10000])
-                self.assertEqual(len(arrays), 15)
-                self.assertEqual(len(hashes), 16)
-                labels[10000] = 99
-                with self.assertRaisesRegex(ValueError, "test order"):
-                    h3.load_benchmark(root, labels[:10000])
-                labels[10000] = 0
-                pixels = np.zeros((5, 32, 32, 3), dtype=np.uint8)
-                with self.assertRaisesRegex(ValueError, "shape"):
-                    h3.load_benchmark(root, labels[:10000])
-
-    def test_pair_receives_identical_normalized_inputs_and_counts_last_batch(self):
-        images = torch.full((3, 3, 4, 4), .5)
-        loader = DataLoader(TensorDataset(images, torch.tensor([0, 0, 1])), batch_size=2)
-        models = TinyClassifier(0), TinyClassifier(0)
-        counts, total = h3.evaluate_pair(models, loader, torch.device("cpu"))
-        self.assertEqual((counts, total), ([2, 2], 3))
-        for a, b in zip(models[0].inputs, models[1].inputs):
-            self.assertIs(a, b)
-            self.assertFalse(a.requires_grad)
-        torch.testing.assert_close(models[0].inputs[0], transforms.Normalize(h3.MEAN, h3.STD)(images[:2]))
-
-    def test_endpoint_equally_weights_75_conditions_and_excludes_clean(self):
-        result = h3.summarize_pairs(condition_rows())[0]
-        self.assertEqual(result["sam_corrupted"], 13)
-        self.assertEqual(result["fsam_corrupted"], 15)
-        self.assertEqual(result["fsam_minus_sam"], 2)
-        self.assertEqual(result["sam_drop"], 67)
-        self.assertEqual(result["fsam_drop"], 66)
-        self.assertEqual(result["drop_advantage"], 1)
-
-    def test_missing_or_duplicate_conditions_are_rejected(self):
-        rows = condition_rows()
-        with self.assertRaisesRegex(ValueError, "75 corruption"):
-            h3.summarize_pairs(rows[:-1])
-        rows[-1] = rows[-2]
-        with self.assertRaisesRegex(ValueError, "75 corruption"):
-            h3.summarize_pairs(rows)
-
-    def test_paired_interval_uses_training_pairs_and_correct_t_critical_value(self):
-        interval = h3.paired_interval([1., 2., 3., 4., 5.])
-        # Known t(4) critical value gives 3 ± 1.963243... for these five differences.
-        self.assertAlmostEqual(interval["ci95_low_pp"], 1.03675684, places=6)
-        self.assertAlmostEqual(interval["ci95_high_pp"], 4.96324316, places=6)
-        self.assertEqual(interval["statistical_direction"], "supports_H3")
-        self.assertEqual(h3.paired_interval([-1., -2., -3., -4., -5.])["statistical_direction"], "opposes_H3")
-        self.assertEqual(h3.paired_interval([-2., -1., 0., 1., 2.])["statistical_direction"], "inconclusive")
-        self.assertIsNone(h3.paired_interval([1.])["ci95_low_pp"])
-        self.assertIsNone(h3.paired_interval([1.]*5)["ci95_low_pp"])
-
-    def test_subsets_and_incomplete_training_replications_cannot_confirm_h3(self):
-        pairs = []
-        for seed in range(1, 6):
-            row = h3.summarize_pairs(condition_rows(seed))[0]
-            row["fsam_minus_sam"] = float(seed)
-            pairs.append(row)
-        self.assertEqual(h3.study_summary(pairs, 10000)["decision"], "supports_H3")
-        self.assertEqual(h3.study_summary(pairs, 32)["decision"], "preliminary_or_smoke_test")
-        self.assertEqual(h3.study_summary(pairs[:4], 10000)["decision"], "preliminary_or_smoke_test")
-
-    def test_manifest_resolves_relative_paths_and_rejects_checkpoint_reuse(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "sam.th").write_bytes(b"distinct sam checkpoint")
-            (root / "fsam.th").write_bytes(b"distinct fsam checkpoint")
-            manifest = root / "pairs.csv"
-            manifest.write_text("training_seed,sam,fsam\n1,sam.th,fsam.th\n")
-            self.assertEqual(h3.read_pairs(manifest)[0]["sam"]["path"], str(root / "sam.th"))
-            (root / "copy.th").write_bytes((root / "sam.th").read_bytes())
-            manifest.write_text("training_seed,sam,fsam\n1,sam.th,copy.th\n")
-            with self.assertRaisesRegex(ValueError, "reuse"):
-                h3.read_pairs(manifest)
-            manifest.write_text("training_seed,sam,fsam\n1,sam.th,fsam.th\n1,sam.th,fsam.th\n")
-            with self.assertRaisesRegex(ValueError, "distinct"):
-                h3.read_pairs(manifest)
-
-    def test_checkpoint_loading_is_strict_and_supports_dataparallel(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "model.th"
-            original = TinyClassifier(0)
-            torch.save({"state_dict": {"module."+k: v for k, v in original.state_dict().items()}}, path)
-            with patch.object(h3, "get_model", side_effect=lambda args: TinyClassifier()):
-                loaded = h3.load_model(path, torch.device("cpu"))
-            self.assertFalse(loaded.training)
-            torch.testing.assert_close(loaded.head.bias, original.head.bias)
-            torch.save({"state_dict": nn.Linear(1, 2).state_dict()}, path)
-            with patch.object(h3, "get_model", return_value=TinyClassifier()):
-                with self.assertRaises(RuntimeError):
-                    h3.load_model(path, torch.device("cpu"))
-
-    def test_synthetic_end_to_end_smoke_writes_all_conditions_and_completion(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for method, prediction in (("sam", 0), ("fsam", 1)):
-                torch.save({"state_dict": TinyClassifier(prediction).state_dict()}, root / f"{method}.th")
-            (root / "pairs.csv").write_text("training_seed,sam,fsam\n1,sam.th,fsam.th\n")
-            (root / "cifar-100-python").mkdir()
-            (root / "cifar-100-python/test").write_bytes(b"synthetic clean fixture")
-            pixels = np.broadcast_to(np.uint8(0), (50000, 32, 32, 3))
-            arrays = {corruption: pixels for corruption in h3.CORRUPTIONS}
-            output = root / "output"
-            with (patch.object(h3.datasets, "CIFAR100", return_value=CleanFixture()),
-                  patch.object(h3, "load_benchmark", return_value=(arrays, {"fixture": "synthetic"})),
-                  patch.object(h3, "get_model", side_effect=lambda args: TinyClassifier()),
-                  contextlib.redirect_stdout(io.StringIO())):
-                h3.main(["--pairs", str(root / "pairs.csv"), "--corruption-root", str(root),
-                         "--clean-root", str(root), "--output-dir", str(output), "--device", "cpu",
-                         "--max-samples", "3", "--batch-size", "2", "--threads", "1", "--no-plots"])
-            with (output / "condition_results.csv").open(newline="") as stream:
-                rows = list(csv.DictReader(stream))
-            self.assertEqual(len(rows), 76)
-            self.assertTrue(all(int(row["n_images"]) == 3 for row in rows))
-            self.assertTrue(all(float(row["sam_accuracy"]) == 100 for row in rows))
-            self.assertTrue(all(float(row["fsam_accuracy"]) == 0 for row in rows))
-            summary = json.loads((output / "summary.json").read_text())
-            self.assertEqual(summary["primary_endpoint"]["mean_difference_pp"], -100)
-            self.assertEqual(summary["decision"], "preliminary_or_smoke_test")
-            self.assertIsNone(summary["primary_endpoint"]["ci95_low_pp"])
-            self.assertEqual(json.loads((output / "metadata.json").read_text())["status"], "complete")
-            self.assertIn("preliminary_or_smoke_test", (output / "report.md").read_text())
+def fixture_run(root,opt,rho,accuracy,seed=1):
+    directory=h3.run_directory(root,opt,seed,rho)
+    (directory/'checkpoints').mkdir(parents=True)
+    config=h3.expected_config(opt,seed,rho)
+    config.update(data_root=str(root/'data'),source_sha256={name:'0'*64 for name in h3.TRAINING_SOURCES})
+    (directory/'run_config.json').write_text(json.dumps(config))
+    header=(f'save dir: fixture\nModel: {h3.ARCH}\nlambda: 0.9\ncutout: True\n'
+            f'cifar100 dataset!\n391\n50000\noptimizer: {opt}\n'
+            f'FriendlySAM sigma: 1.0 lambda: 0.9\n'
+            f'    rho: {rho}\n    lr: 0.05\n    momentum: 0.9\n    weight_decay: 0.001\n'
+            'Start training:  0 -> 200\n')
+    for epoch in range(200):
+        lr=.05*.5*(1+math.cos(epoch/200*math.pi))
+        header+=f'current lr {lr:.5e}\nTotal time for epoch [{epoch}] : 1.0\n * Prec@1 {accuracy:.3f}\n'
+    for metric in h3.METRICS:
+        value=1-accuracy/100 if 'err' in metric else .5
+        header+=f'{metric}: {[value]*200}\n'
+    (directory/'log').write_text(header)
+    # Initial tensors match even though independently serialized. Final tensors differ.
+    torch.manual_seed(seed)
+    model=TinyClassifier()
+    torch.save(model.state_dict(),directory/'checkpoints/0.pt')
+    with torch.no_grad():model.fc.bias.add_((1 if opt=='SAM' else 2)+rho)
+    torch.save({'state_dict':model.state_dict()},directory/'checkpoints/model.th')
+    return directory
 
 
-if __name__ == "__main__":
-    unittest.main()
+def fixture_quartet(root,accuracies=(85.,82.,85.3,84.5)):
+    records=[]
+    for (opt,rho),accuracy in zip([(o,r) for o in h3.OPTIMIZERS for r in h3.RADII],accuracies):
+        fixture_run(root,opt,rho,accuracy)
+        records.append(h3.inspect_run(root,opt,1,rho,verify=False))
+    return records
+
+
+class H3RadiusTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.threads=torch.get_num_threads();torch.set_num_threads(1)
+
+    @classmethod
+    def tearDownClass(cls):torch.set_num_threads(cls.threads)
+
+    def test_standard_wrn_has_four_units_and_legacy_shapes_remain_compatible(self):
+        for arch,units in [(h3.ARCH,4),('WideResNet28x10',5)]:
+            with contextlib.redirect_stdout(io.StringIO()):
+                model=utils.get_model(SimpleNamespace(arch=arch,datasets='CIFAR100')).eval()
+            self.assertEqual([len(m.block) for m in model.modules() if isinstance(m,Block)],[units]*3)
+            if units==4:
+                with torch.inference_mode():self.assertEqual(model(torch.zeros(1,3,32,32)).shape,(1,100))
+                self.assertLess(sum(p.numel() for p in model.parameters()),37_000_000)
+            else:self.assertGreater(sum(p.numel() for p in model.parameters()),46_000_000)
+
+    def test_strict_loading_checks_final_and_initial_checkpoint_shapes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);directory=fixture_run(root,'SAM',.2,85.)
+            with patch.object(utils,'get_model',side_effect=lambda args:TinyClassifier()):
+                self.assertEqual(h3.inspect_run(root,'SAM',1,.2)['status'],'complete')
+                torch.save({'state_dict':nn.Linear(3,10).state_dict()},directory/'checkpoints/model.th')
+                self.assertEqual(h3.inspect_run(root,'SAM',1,.2)['status'],'invalid')
+            fixture_initial=directory/'checkpoints/0.pt'
+            torch.save(nn.Linear(3,10).state_dict(),fixture_initial)
+            torch.save({'state_dict':TinyClassifier().state_dict()},directory/'checkpoints/model.th')
+            with patch.object(utils,'get_model',side_effect=lambda args:TinyClassifier()):
+                self.assertEqual(h3.inspect_run(root,'SAM',1,.2)['status'],'invalid')
+
+    def test_wrong_dataset_depth_radius_or_ema_cannot_be_reused(self):
+        for key,value in [('dataset','SVHN'),('arch','WideResNet28x10'),('rho',.4),('lmbda',.6)]:
+            with self.subTest(key=key),tempfile.TemporaryDirectory() as folder:
+                root=Path(folder);directory=fixture_run(root,'FriendlySAM',.2,85.)
+                path=directory/'run_config.json';config=json.loads(path.read_text());config[key]=value
+                path.write_text(json.dumps(config))
+                self.assertEqual(h3.inspect_run(root,'FriendlySAM',1,.2,verify=False)['status'],'invalid')
+
+    def test_partial_epochs_and_latest_interrupted_session_are_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);directory=fixture_run(root,'SAM',.2,85.)
+            log=directory/'log';original=log.read_text()
+            log.write_text(original+'test err: [0.1]\n')
+            self.assertEqual(h3.inspect_run(root,'SAM',1,.2,verify=False)['status'],'invalid')
+            log.write_text(original+'save dir: new interrupted attempt\nStart training: 0 -> 200\n')
+            self.assertEqual(h3.inspect_run(root,'SAM',1,.2,verify=False)['status'],'incomplete')
+
+    def test_wrong_schedule_or_inconsistent_final_accuracy_is_rejected(self):
+        for before,after in [('current lr 5.00000e-02','current lr 1.00000e-01'),
+                             ('* Prec@1 85.000','* Prec@1 84.000')]:
+            with self.subTest(before=before),tempfile.TemporaryDirectory() as folder:
+                root=Path(folder);directory=fixture_run(root,'SAM',.2,85.)
+                path=directory/'log';path.write_text(path.read_text().replace(before,after))
+                self.assertEqual(h3.inspect_run(root,'SAM',1,.2,verify=False)['status'],'invalid')
+
+    def test_primary_effect_is_drop_difference_and_matches_gap_interaction(self):
+        with tempfile.TemporaryDirectory() as folder:
+            records=fixture_quartet(Path(folder))
+            self.assertTrue(all(r['status']=='complete' for r in records))
+            row=h3.seed_results(records,[1])[0]
+            self.assertEqual(row['status'],'complete')
+            self.assertAlmostEqual(row['sam_drop_pp'],3.)
+            self.assertAlmostEqual(row['fsam_drop_pp'],.8)
+            self.assertAlmostEqual(row['robustness_advantage_pp'],2.2)
+            self.assertAlmostEqual(row['robustness_advantage_pp'],
+                                   row['large_fsam_minus_sam_pp']-row['baseline_fsam_minus_sam_pp'])
+
+    def test_higher_accuracy_at_both_radii_does_not_imply_less_radius_sensitivity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            records=fixture_quartet(Path(folder),(85.,84.9,85.5,84.95))
+            rows=h3.seed_results(records,[1]);row=rows[0]
+            self.assertGreater(row['baseline_fsam_minus_sam_pp'],0)
+            self.assertGreater(row['large_fsam_minus_sam_pp'],0)
+            self.assertLess(row['robustness_advantage_pp'],0)
+            self.assertEqual(h3.summarize(rows)['decision'],'preliminary_not_supported')
+
+    def test_improved_accuracy_at_larger_radius_retains_signed_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            row=h3.seed_results(fixture_quartet(Path(folder),(85.,86.,85.,87.)),[1])[0]
+            self.assertAlmostEqual(row['sam_drop_pp'],-1)
+            self.assertAlmostEqual(row['fsam_drop_pp'],-2)
+            self.assertAlmostEqual(row['robustness_advantage_pp'],1)
+
+    def test_all_four_initializations_must_match(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);records=fixture_quartet(root)
+            self.assertTrue(h3.seed_results(records,[1])[0]['initialization_match'])
+            path=h3.run_directory(root,'FriendlySAM',1,.4)/'checkpoints/0.pt'
+            torch.save({'different':torch.ones(2)},path)
+            row=h3.seed_results(records,[1])[0]
+            self.assertEqual(row['status'],'invalid_initialization')
+            self.assertEqual(h3.summarize([row])['decision'],'pending')
+
+    def test_copied_weights_data_or_training_source_mismatch_blocks_conclusion(self):
+        for kind,expected in [('weights','invalid_checkpoint_reuse'),('data','invalid_data_match'),
+                              ('source','invalid_source_match')]:
+            with self.subTest(kind=kind),tempfile.TemporaryDirectory() as folder:
+                records=fixture_quartet(Path(folder))
+                if kind=='weights':records[-1]['checkpoint_sha256']=records[0]['checkpoint_sha256']
+                elif kind=='data':records[-1]['data_root']='different data'
+                else:records[-1]['source_sha256']['train.py']='1'*64
+                rows=h3.seed_results(records,[1])
+                self.assertEqual(rows[0]['status'],expected)
+                self.assertEqual(h3.summarize(rows)['decision'],'pending')
+
+    def test_reference_only_results_cannot_support_radius_hypothesis(self):
+        with tempfile.TemporaryDirectory() as folder:
+            records=fixture_quartet(Path(folder))
+            records=[r for r in records if r['rho']==.2]
+            self.assertEqual(h3.summarize(h3.seed_results(records,[1]))['decision'],'pending')
+
+    def test_interval_uses_independent_seed_effects_and_degenerate_results_stay_descriptive(self):
+        rows=[dict(seed=i,status='complete',robustness_advantage_pp=float(i)) for i in range(1,6)]
+        summary=h3.summarize(rows)
+        self.assertAlmostEqual(summary['ci95_low_pp'],1.03675684,places=6)
+        self.assertAlmostEqual(summary['ci95_high_pp'],4.96324316,places=6)
+        self.assertEqual(summary['decision'],'supports_H3')
+        for row in rows:row['robustness_advantage_pp']=-row['robustness_advantage_pp']
+        self.assertEqual(h3.summarize(rows)['decision'],'opposes_H3')
+        for row in rows:row['robustness_advantage_pp']=1.
+        self.assertIsNone(h3.summarize(rows)['ci95_low_pp'])
+        self.assertEqual(h3.summarize(rows)['decision'],'preliminary_support')
+        self.assertEqual(h3.summarize(rows[:1])['decision'],'preliminary_support')
+        rows[-1]['status']='pending'
+        self.assertEqual(h3.summarize(rows)['decision'],'pending')
+
+    def test_empty_study_reports_pending_without_download_or_training(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            with contextlib.redirect_stdout(io.StringIO()):
+                h3.main(['--root',str(root/'runs'),'--output-dir',str(root/'analysis'),
+                         '--report',str(root/'report.md')])
+            self.assertFalse((root/'runs').exists())
+            summary=json.loads((root/'analysis/summary.json').read_text())
+            self.assertEqual(summary['decision'],'pending')
+            with (root/'analysis/run_results.csv').open() as stream:
+                self.assertEqual(len(list(csv.DictReader(stream))),4)
+            self.assertFalse(list((root/'analysis').glob('*.png')))
+
+    def test_manual_dry_run_prints_four_fixed_fresh_training_configurations(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            env=dict(os.environ,PYTHON=sys.executable,ROOT=str(root/'runs'),OUTPUT_DIR=str(root/'analysis'),
+                     REPORT=str(root/'report.md'),SEEDS='1',DRY_RUN='1')
+            result=subprocess.run(['bash','run_h3.sh','all'],cwd=h3.PROJECT,env=env,capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(result.stdout.count('RUN H3:'),4)
+            self.assertEqual(result.stdout.count('--arch WideResNet28x10Standard'),4)
+            self.assertEqual(result.stdout.count('--epochs 200'),4)
+            self.assertEqual(result.stdout.count('--rho 0.2'),2)
+            self.assertEqual(result.stdout.count('--rho 0.4'),2)
+            self.assertEqual(result.stdout.count('--cutout'),4)
+            self.assertNotIn('--pretrained',result.stdout)
+            self.assertFalse((root/'runs').exists());self.assertFalse((root/'analysis').exists())
+
+    def test_analyzer_writes_real_schema_and_figures_from_completed_fixture_artifacts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);fixture_quartet(root/'runs')
+            with patch.object(utils,'get_model',side_effect=lambda args:TinyClassifier()),contextlib.redirect_stdout(io.StringIO()):
+                h3.main(['--root',str(root/'runs'),'--output-dir',str(root/'analysis'),
+                         '--report',str(root/'report.md')])
+            summary=json.loads((root/'analysis/summary.json').read_text())
+            self.assertEqual(summary['decision'],'preliminary_support')
+            self.assertAlmostEqual(summary['mean_robustness_advantage_pp'],2.2)
+            self.assertIsNone(summary['ci95_low_pp'])
+            self.assertEqual(len(list((root/'analysis').glob('*.png'))),3)
+            self.assertIn('Preliminary descriptive support',(root/'report.md').read_text())
+
+
+if __name__=='__main__':unittest.main()

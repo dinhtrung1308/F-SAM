@@ -1,0 +1,4 @@
+# Install the repository's requirements.txt first.
+# torchvision's SVHN .mat loader requires SciPy.
+scipy>=1.9,<1.16
+matplotlib>=3.6,<3.10

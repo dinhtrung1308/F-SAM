@@ -1,257 +1,321 @@
-# H3: robustness to unseen image corruptions
+# H3: robustness to perturbation radius on WideResNet-28-10
 
-> **H3:** Under matched training conditions on CIFAR-100, ResNet-18 models
-> trained with F-SAM achieve higher mean classification accuracy on unseen
-> CIFAR-100-C image corruptions than models trained with SAM.
+> **H3:** For WideResNet-28-10 trained on CIFAR-100 for 200 epochs, increasing
+> the training perturbation radius from 0.2 to 0.4 produces a smaller decrease
+> in final test accuracy with F-SAM than with SAM.
 
-This is the single retained hypothesis and evaluation design. The earlier
-Gaussian-only experiment and its interpretations have been discarded. No result
-from that experiment establishes the hypothesis above. The full new study is
-**not yet completed**. [H3_REPORT.md](H3_REPORT.md) contains the report protocol
-and a results template to fill only after the new evaluation.
+This replaces the previous H3 corruption experiment. The current report is
+[H3_REPORT.md](H3_REPORT.md). H4 remains the separate SVHN study.
 
-## 1. What exactly is being tested?
+## 1. Why this is a clear hypothesis
 
-The independent variable is the training optimizer: SAM or FriendlySAM (F-SAM).
-The primary outcome is the equally weighted mean top-1 accuracy across a fixed
-suite of 15 corruptions and five severities, evaluated separately for each
-independently trained model. The directional prediction is that F-SAM's mean
-accuracy is higher.
+The research question is whether F-SAM's advantage in radius robustness extends
+from the paper's ResNet-18 investigation to a different architecture. This is a
+focused architecture extension. The paper already includes WRN-28-10 accuracy
+comparisons, so do not claim that evaluating F-SAM on WRN itself is novel.
+The extension concerns its **response to a change in radius**.
 
-“Unseen” means these corruption transformations are not used for training,
-hyperparameter tuning, checkpoint selection, or choosing the reported test
-conditions. Standard training augmentation is identical between methods.
-This study tests performance on this benchmark, rather than all possible
-distribution shifts or a causal mechanism involving flatness.
+The independent variables are optimizer (SAM or F-SAM) and training radius
+(0.2 or 0.4). The outcome is final-epoch CIFAR-100 test accuracy. A separate
+model must be trained at each radius: changing rho on an already trained
+checkpoint does not perform this experiment.
 
-The paper motivates the question through improved generalization and other
-robustness experiments. Inference-time corruption robustness is an empirical
-extension; the paper's label-noise and perturbation-radius studies do not
-establish H3.
-
-## 2. Fixed protocol
-
-| Component | Design |
-| --- | --- |
-| Architecture and training dataset | Repository ResNet-18 on CIFAR-100 |
-| Replications | Five independent matched training pairs, seeds 1–5 |
-| Within-pair controls | Same initialization, data order, augmentation procedure, batch size, budget, and checkpoint rule |
-| Training budget | 200 epochs, batch size 128 |
-| Common settings | Initial LR 0.05, cosine schedule, momentum 0.9, weight decay 0.001, rho 0.2 |
-| F-SAM settings | sigma 1; lambda 0.6 |
-| Training augmentation | Repository flipping, cropping, normalization, and Cutout; no benchmark corruption augmentation |
-| Checkpoint rule | Last completed epoch, fixed before evaluation |
-| Test data | All 10,000 clean test images and all 10,000 images in each corruption/severity condition |
-| Primary endpoint | Mean corrupted accuracy, equally weighting all 75 conditions |
-| Secondary endpoints | Clean accuracy, clean-relative degradation, per-corruption and per-severity accuracy |
-| Statistical unit | An independently trained SAM/F-SAM pair |
-
-The 15 fixed corruptions are: Gaussian noise, shot noise, impulse noise, defocus
-blur, glass blur, motion blur, zoom blur, snow, frost, fog, brightness, contrast,
-elastic transform, pixelation, and JPEG compression. All use severity levels
-1–5. Extra arrays supplied with the dataset are excluded by this fixed list;
-the code offers no selective-corruption option.
-
-The supplied program is an evaluator, not a training-provenance verifier. It
-rejects duplicate seed labels and reuse of identical checkpoint files/content,
-but distinct hashes cannot prove independent, correctly matched training. Keep
-training logs, configuration, and initialization records. Fix this protocol
-before the new experiment; these files are not a formal preregistration.
-
-## 3. Environment and datasets
-
-From the repository root:
-
-```bash
-conda activate fsam
-python -m pip install -r requirements-h3.txt
-```
-
-For a fresh environment, install the main `requirements.txt` first. The existing
-Conda `fsam` environment contains this repository's PyTorch dependencies; the
-local `.venv` did not. The additional dependencies are SciPy for the paired
-t interval and matplotlib for the figure. Use `--no-plots` to skip plotting.
-
-The original CIFAR-100 files should be under `datasets/cifar-100-python/`.
-Download and extract the official CIFAR-100-C archive separately:
-
-```bash
-mkdir -p datasets
-curl -L 'https://zenodo.org/records/3555552/files/CIFAR-100-C.tar?download=1' \
-  -o datasets/CIFAR-100-C.tar
-echo '11f0ed0f1191edbf9fa23466ae6021d3  datasets/CIFAR-100-C.tar' | md5sum -c -
-tar -xf datasets/CIFAR-100-C.tar -C datasets
-```
-
-The official archive is approximately 2.9 GB. The expected layout is:
+The primary endpoint for seed i is:
 
 ```text
-datasets/
-  cifar-100-python/test
-  CIFAR-100-C/
-    labels.npy
-    gaussian_noise.npy
-    shot_noise.npy
-    ...
-    jpeg_compression.npy
+D_SAM(i)  = accuracy_SAM(i, rho=0.2)  - accuracy_SAM(i, rho=0.4)
+D_FSAM(i) = accuracy_FSAM(i, rho=0.2) - accuracy_FSAM(i, rho=0.4)
+T(i)      = D_SAM(i) - D_FSAM(i)
 ```
 
-Each corruption array has shape (50000, 32, 32, 3), with five consecutive
-10,000-image severity blocks. The evaluator reads the precomputed pixels with
-memory mapping and checks shape, uint8 dtype, and label alignment with clean
-CIFAR-100. It accepts either 10,000 labels or five repeated blocks of 10,000
-labels. It does not generate synthetic benchmark corruptions or download data
-automatically.
+All differences are **percentage points** (pp). Positive T means F-SAM retains
+more accuracy when the prescribed radius doubles. The equivalent interaction is:
 
-## 4. Train the matched checkpoint pairs
+```text
+T = [accuracy_FSAM(0.4) - accuracy_SAM(0.4)]
+  - [accuracy_FSAM(0.2) - accuracy_SAM(0.2)]
+```
 
-The following commands implement the fixed settings above. They run ten full
-training jobs and need a working CUDA environment under the current `train.py`.
-Training and full benchmark inference can take substantial time. These jobs
-have not been run as part of the code update.
+Consequently, a higher F-SAM accuracy at one or even both radii does not by
+itself establish reduced sensitivity. A negative drop means the larger radius
+improved accuracy; the code preserves the sign. This hypothesis tests signed
+accuracy retention under this increase, not absolute variation over a full
+radius sweep. Radius 0.2 is a fixed reference, not an assumed WRN optimum.
+
+## 2. Architecture correction and checkpoint reuse
+
+The repository's historical `WideResNet28x10` implementation adds one
+`DownsampleUnit` followed by four `BasicUnit`s in each group: **five units per
+group**. Standard WRN-28-10 requires four in total, using the depth rule
+`depth = 6n + 4`.
+
+The new key **`WideResNet28x10Standard`** uses the corrected group depth. With
+100 outputs, its parameter count is **36,536,884**, versus **46,218,164** in
+the historical class. Both are tested. The old class keeps its original shapes
+so existing checkpoints remain loadable for their original experiments.
+
+H3 uses the corrected class exclusively. Historical checkpoints made with the
+larger class cannot be reused as standard-depth WRN-28-10 results. They remain
+in their existing directories. The new study therefore needs **four fresh runs
+per seed**. Its root, metadata, model key and report identify the architecture
+explicitly. This is a controlled extension, not a bit-for-bit reproduction of
+the paper's published numbers.
+
+## 3. Fixed protocol
+
+| Setting | Value |
+| --- | --- |
+| Dataset | CIFAR-100, all 50,000 train / 10,000 test images |
+| Architecture | Standard-depth WRN-28-10; code key `WideResNet28x10Standard` |
+| Optimizers | SAM and FriendlySAM |
+| Training radii | Reference 0.2; increased radius 0.4 |
+| Budget | 200 epochs per configuration, batch size 128 |
+| Base optimizer | SGD; LR 0.05; per-minibatch cosine schedule |
+| Momentum / weight decay | 0.9 / 0.001; no Nesterov |
+| F-SAM sigma / lambda | 1 / 0.9, fixed at both radii |
+| Data procedure | Repository flipping, cropping, normalization and Cutout |
+| Normalization | Mean (0.4914, 0.4822, 0.4465); std (0.2023, 0.1994, 0.2010) |
+| Initialization | From scratch; identical saved tensors across all four runs per seed |
+| Primary outcome | Final test accuracy; last completed epoch |
+| Default replication | One seed, four runs, exploratory comparison |
+| Stronger replication | At least three independent seeds, four runs per seed |
+
+F-SAM's EMA lambda 0.9 follows the paper's WRN setting. Hyperparameters are
+fixed comparison settings, not tuned after examining this study's test results.
+Different radii receive the same budget and data procedure. Architecture and
+other training settings stay fixed. Initialization, metadata and training-source
+hashes are checked across the four configurations. These checks cannot
+independently reconstruct every historical minibatch or augmentation draw.
+
+The existing CIFAR-100 dataset is sufficient. There is no corruption benchmark
+in this H3 design. No pretrained checkpoint is used.
+
+## 4. Prepare the environment
 
 ```bash
-set -e
-for training_seed in 1 2 3 4 5; do
-  for optimizer in SAM FriendlySAM; do
-    run_dir="results/H3_training/${optimizer}/seed${training_seed}"
-    if [ -e "$run_dir" ]; then
-      echo "Already exists: $run_dir; preserve it or choose a fresh study directory."
-      exit 1
-    fi
-    python -u train.py \
-      --datasets CIFAR100 --arch resnet18 --optimizer "$optimizer" \
-      --randomseed "$training_seed" --epochs 200 --batch-size 128 \
-      --lr 0.05 --momentum 0.9 --wd 0.001 --schedule cosine \
-      --rho 0.2 --sigma 1 --lmbda 0.6 --cutout \
-      --save-dir "$run_dir/checkpoints" --log-dir "$run_dir"
-  done
-done
+cd /home/trung/Desktop/f-sam-bing/F-SAM
+conda activate fsam
+python -m pip install -r requirements-h3.txt
+bash -n run_h3.sh
 ```
 
-The repository seeds initialization and augmentation in `utils.set_seed`.
-Check the saved initial state dictionaries (`0.pt`) for equality within each
-pair and preserve the logs. They are not evaluation checkpoints.
-
-`model.th` is overwritten after each epoch and contains the last completed
-weights. Its stored `best_prec1` is a historical maximum; it does not make these
-weights the best checkpoint. Verify all jobs completed 200 epochs. Do not select
-checkpoints or rerun seeds because of corrupted-test performance.
-
-Create the manifest at the repository root:
+For a fresh environment, install `requirements.txt` first. The launcher checks
+CUDA availability and the full CIFAR-100 train/test data before creating a run.
+If the dataset is missing, download it explicitly:
 
 ```bash
-cp h3_pairs.example.csv h3_pairs.csv
+python - <<'PY'
+from torchvision.datasets import CIFAR100
+for train in (True, False):
+    data = CIFAR100('datasets', train=train, download=True)
+    print('train' if train else 'test', len(data))
+PY
 ```
 
-The supplied example already matches the training directories above. CSV paths
-are resolved relative to the manifest file, not the working directory. If you
-move it, adjust its paths. Each row identifies one independently trained pair;
-noise draws do not constitute training seeds. Do not repeat an existing model
-under several seed labels.
+## 5. Train manually
 
-## 5. Evaluate
+Preview all four commands first:
+
+```bash
+DRY_RUN=1 bash run_h3.sh all
+```
+
+Then start the sequential training runs:
+
+```bash
+bash run_h3.sh all
+```
+
+The default order is SAM at 0.2, SAM at 0.4, F-SAM at 0.2, F-SAM at 0.4.
+The report refreshes after each completed run and stays pending until all
+requested seed comparisons pass verification. No background jobs are hidden.
+Keep the computer and terminal running.
+
+You can select an optimizer:
+
+```bash
+bash run_h3.sh sam
+bash run_h3.sh fsam
+```
+
+Run one training command at a time. Avoid overlapping H3 and H4 GPU training.
+For three independent seeds:
+
+```bash
+SEEDS="1 2 3" bash run_h3.sh all
+```
+
+That is **12 model runs**, not three or four. One seed's four configurations
+form one matched comparison; they are not four independent replications.
+
+Supported overrides: `PYTHON`, `DEVICE`, `ROOT`, `OUTPUT_DIR`, `REPORT`,
+`SEEDS`, and `DRY_RUN`. Example with separate experiment paths:
+
+```bash
+ROOT=results/H3_radius_repeat \
+OUTPUT_DIR=reports/h3_radius_repeat \
+REPORT=H3_repeat_REPORT.md \
+SEEDS="1 2 3" \
+  bash run_h3.sh all
+```
+
+If needed, prefix commands with
+`PYTHON=/home/trung/miniconda3/envs/fsam/bin/python`.
+
+### Runtime
+
+These are full WRN training runs. The older, larger implementation's existing
+logs record about 16.4–16.7 training hours per 200-epoch run, excluding
+validation and checkpoint overhead. That is context, not a measured time for
+the corrected architecture. The corrected variant has not been benchmarked
+for complete training. Plan for a multi-day experiment for the default four
+runs; additional seeds multiply the work.
+
+Use the mean epoch time after a few completed epochs to estimate:
+
+```text
+training hours per run = mean epoch training seconds × 200 / 3600
+```
+
+Add validation and checkpoint time for elapsed duration. Full training is not
+started by implementation checks or the analysis command.
+
+### Saved files and interrupted runs
+
+Each configuration writes:
+
+```text
+results/H3_radius/<SAM or FriendlySAM>/seed1/rho0.2/
+    run_config.json
+    log
+    checkpoints/0.pt
+    checkpoints/model.th
+```
+
+`0.pt` contains initial weights. `model.th` contains the last saved trained
+weights; its `best_prec1` field is a historical maximum and is not the endpoint.
+The log must show all epochs 0–199 and all final metric arrays.
+
+Completed valid runs are audited and skipped. Incomplete or invalid runs are
+preserved and block overwrite. Choose a fresh `ROOT` if restarting an interrupted
+configuration. The original checkpoint format does not store full optimizer
+state, so a faithful mid-run resume is unavailable. Do not delete or substitute
+weights to make a partial experiment appear complete.
+
+## 6. Evaluate and generate figures/report
+
+The training loop already evaluates the held-out CIFAR-100 test split after
+each epoch. The analyzer reads the final-epoch measurements, verifies the
+protocol and both checkpoint shapes, and computes the planned radius effect.
+It does not repeat test inference or change rho on saved weights.
+
+After training, refresh the report with either command:
+
+```bash
+python evaluate_h3.py
+# Equivalent:
+bash run_h3.sh analyze
+```
+
+Use the same seed list and experiment paths as training:
 
 ```bash
 python evaluate_h3.py \
-  --pairs h3_pairs.csv \
-  --corruption-root datasets/CIFAR-100-C \
-  --clean-root datasets \
-  --device cuda \
-  --output-dir results/H3/cifar100c
+  --root results/H3_radius \
+  --seeds 1 2 3 \
+  --output-dir reports/h3_radius \
+  --report H3_REPORT.md
 ```
 
-Use `--device cpu` when needed. Omit `--device` for automatic selection.
-Run `python evaluate_h3.py --help` for options. The hypothesis fixes ResNet-18;
-there is no architecture-selection flag in this evaluator.
+A larger requested seed list stays pending until every requested quartet is
+complete. Analyzing one seed does not imply the remaining seeds completed.
+`--no-plots` skips figure generation. `--check-run --optimizer SAM --rho 0.2
+--seeds 1` audits an individual configuration; exit codes are 0 for complete,
+3 for missing, and 4 for incomplete/invalid.
 
-For a smoke test, add `--max-samples 32 --no-plots` and choose a separate output
-directory. A manifest with fewer than five pairs also allows preliminary
-evaluation. Only five pairs with all test images satisfies the planned design;
-other runs are labeled `preliminary_or_smoke_test` even if their descriptive
-interval excludes zero.
-
-The evaluator loads both models in evaluation mode without gradients or
-adaptation. It gives both the same normalized input tensor. Pixels are already
-corrupted in the benchmark files; they are converted to [0, 1] and normalized
-with the training mean (0.4914, 0.4822, 0.4465) and standard deviation
-(0.2023, 0.1994, 0.2010). No extra test augmentation or random corruption seeds
-are used. These constants match this repository's CIFAR-100 training pipeline.
-
-Each pair contributes 75 corrupted-condition accuracies and one clean accuracy.
-The default design therefore evaluates 3,750,000 corrupted images per method
-across five training pairs. It reuses the same fixed test images, rather than
-creating that many independent statistical observations.
-
-## 6. Metrics and hypothesis decision
-
-For pair i and method m, define:
-
-`A_m,i = (1 / 75) * sum(accuracy_m,i,corruption,severity)`
-
-The primary paired difference is:
-
-`Delta_i = A_F-SAM,i - A_SAM,i`
-
-Report the mean difference in percentage points and a two-sided 95% paired
-Student t interval: `mean(Delta) ± t(0.975, n-1) * SD(Delta) / sqrt(n)`.
-The interval uses the five training pairs, not the individual test images,
-corruptions, or severities. It assumes independent training pairs and
-approximately normally distributed paired differences. With five pairs this
-assumption is difficult to assess and uncertainty may be large.
-
-- Entire interval above zero: evidence supporting H3 within this design.
-- Interval includes zero: inconclusive.
-- Entire interval below zero: evidence against the predicted advantage.
-- Fewer than two pairs or zero observed paired SD: interval is not estimated;
-  the code does not claim significance from degenerate observations.
-
-These are statistical rules for the complete planned design, conditional on
-correct provenance and assumptions; they do not guarantee a positive result or
-universal generality. Report the effect size as well as its interval. A positive
-but tiny effect may have limited practical value.
-
-For the secondary analysis, define each model's drop as clean accuracy minus
-its mean corrupted accuracy. Positive `drop_advantage` means SAM's drop is
-larger than F-SAM's. Higher corrupted accuracy supports the stated H3; a smaller
-drop is a distinct secondary finding and should not replace the primary outcome
-after seeing results. This study reports mean accuracy, not normalized mCE.
-
-## 7. Outputs and report writing
+Outputs:
 
 | File | Contents |
 | --- | --- |
-| `condition_results.csv` | Training seed, corruption, severity, image/correct counts, accuracies, and drops |
-| `pair_results.csv` | Primary and secondary endpoints for each training pair |
-| `summary.json` | Paired interval, mean effect, design completeness, and decision |
-| `metadata.json` | Running/completed status, exact command, dataset/checkpoint/source hashes, normalization, and versions |
-| `accuracy_by_severity.png` | Accuracy averaged over corruption types; error bars are training-seed SD |
-| `report.md` | Generated measured-results table and interpretation rules |
+| `H3_REPORT.md` | Hypothesis, protocol, results, effect, conclusion and writing guidance |
+| `reports/h3_radius/run_results.csv` | Optimizer, radius, seed, completion and final metrics |
+| `reports/h3_radius/seed_results.csv` | Signed drops and robustness advantage for each matched seed |
+| `reports/h3_radius/summary.json` | Mean primary effect, sample SD, interval when available, decision |
+| `reports/h3_radius/run_audit.json` | Completion details, curves, checkpoint/log hashes and provenance |
+| `H3_radius_accuracy.png` in the output directory | Final accuracy versus training radius |
+| `H3_radius_drop.png` in the output directory | SAM/F-SAM drops for verified complete seed comparisons |
+| `H3_learning_curves.png` in the output directory | Test accuracy and training loss over epochs |
 
-A run is complete only when `metadata.json` says `status: complete`. A partial
-condition CSV is not a finished study. A completed smoke test is still not a
-complete planned design. Rerun interrupted evaluations from the start in a fresh
-directory. Existing outputs require `--overwrite`; this replaces known generated
-files in that directory.
+Figures appear only when suitable completed runs exist. Missing values are not
+zero accuracy. Partial curves are labeled by available completed runs; the
+primary effect requires all four configurations. Error bars show training-seed
+SD when estimable, not confidence intervals.
 
-Use [H3_REPORT.md](H3_REPORT.md) for the report structure. After the complete
-study, copy the measured means, paired differences, interval, clean accuracies,
-and secondary degradation results from the output files. Include every tested
-corruption and severity; do not restrict the report to favorable ones. State
-whether the confidence interval supports H3, opposes it, or is inconclusive.
-Do not insert the discarded Gaussian results into this report.
+## 7. Decision rules and report writing
 
-Verify the implementation with:
+For a single seed:
+
+- `T > 0`: preliminary descriptive support for the prescribed radius increase.
+- `T = 0`: no observed advantage in accuracy retention.
+- `T < 0`: the observed response does not support the directional prediction.
+
+For at least three complete independent seeds with nonzero sample SD, the
+analyzer reports a two-sided 95% paired Student t interval:
+
+```text
+mean(T) ± t(0.975, n−1) × SD(T) / sqrt(n)
+```
+
+The observations are the **seed-wise radius-response interactions**. They are
+not images, epochs, optimizer configurations or individual radii. An interval
+above zero supports H3, below zero opposes it, and one spanning zero is
+inconclusive, assuming independent seeds and approximately normal interactions.
+With very few seeds these assumptions are difficult to assess. A zero observed
+SD does not justify a significance claim; such results remain descriptive.
+
+Write the report in this order:
+
+1. Explain that the contribution is a radius-response extension to WRN.
+2. State both radii and the fixed 200-epoch training protocol.
+3. Present the four final accuracies per seed and accuracy-versus-radius figure.
+4. Report both signed drops, the primary effect T, and uncertainty when available.
+5. Give a conclusion restricted to this architecture and radius increase.
+6. Discuss replication, the fixed hyperparameters and limitations.
+
+Results paragraph template:
+
+> Increasing rho from 0.2 to 0.4 changed SAM's final accuracy from [a]% to [b]%,
+> compared with [c]% to [d]% for F-SAM. SAM and F-SAM therefore had accuracy
+> drops of [D_SAM] and [D_FSAM] percentage points. Across [n] independent
+> training seeds, the mean robustness advantage was [T] pp [95% interval L–U,
+> when estimable]. This [provides preliminary support / supports / is
+> inconclusive for / opposes] H3 under the tested protocol.
+
+Populate brackets using measured outputs only. If the effect is small, discuss
+its magnitude rather than only its sign. The inherited trainer inspects the
+test split every epoch; disclose that and use the final epoch without tuning
+on the test results. A training-derived validation split would strengthen a
+future confirmatory study. Two radii do not demonstrate robustness across an
+entire radius range, all architectures, or all datasets. This study does not
+establish a causal explanation in terms of sharpness or gradient noise.
+
+## 8. Replaced files and verification
+
+The retained H3 workflow is `run_h3.sh` → `evaluate_h3.py` → `H3_REPORT.md` and
+`reports/h3_radius/`. Old corruption manifests and the old checkpoint audit
+were removed. The previous evaluator, tests and documentation were replaced.
+Shared datasets, existing checkpoints and H4 artifacts are retained.
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-Synthetic test results validate the implementation; they are not evidence for H3.
+Tests use temporary synthetic artifacts to check depth, checkpoint compatibility,
+protocol auditing, matched initialization, the radius interaction, uncertainty,
+missing results, manual planning, figures and report generation. Synthetic
+fixtures are not research evidence.
 
-## Sources
+## References
 
-- [Friendly Sharpness-Aware Minimization, Li et al., CVPR 2024](https://arxiv.org/html/2403.12350v1).
-- [Official corruption benchmark repository](https://github.com/hendrycks/robustness).
-- [CIFAR-100-C dataset and severity-block format](https://zenodo.org/records/3555552).
-- [SciPy Student t distribution](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.t.html).
+- [Li et al. (2024), Friendly Sharpness-Aware Minimization, Sections 6.1 and 6.3.2; Appendix A6](https://arxiv.org/html/2403.12350v1).
+- [Wide Residual Networks: original model construction](https://github.com/szagoruyko/wide-residual-networks/blob/master/models/wide-resnet.lua).

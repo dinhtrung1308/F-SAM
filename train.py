@@ -31,6 +31,10 @@ parser.add_argument('--arch', '-a', metavar='ARCH',
                     help='The architecture of the model')
 parser.add_argument('--datasets', metavar='DATASETS', default='CIFAR10', type=str,
                     help='The training datasets')
+parser.add_argument('--data-root', default='./datasets/', type=str,
+                    help='SVHN parent directory; .mat files are stored in <data-root>/SVHN')
+parser.add_argument('--download', action='store_true',
+                    help='Download missing SVHN train/test files; existing CIFAR behavior is unchanged')
 parser.add_argument('--optimizer',  metavar='OPTIMIZER', default='sgd', type=str,
                     help='The optimizer for training')
 parser.add_argument('--schedule',  metavar='SCHEDULE', default='step', type=str,
@@ -251,7 +255,7 @@ def main():
     # Prepare Dataloader
     print ('lambda:', args.lmbda)
     print ('cutout:', args.cutout)
-    if args.cutout:
+    if args.cutout or args.datasets == 'SVHN':
         train_loader, val_loader = get_datasets_cutout(args)
         
     print (len(train_loader))
@@ -266,7 +270,10 @@ def main():
     
     print ('optimizer:', args.optimizer)
     
-    if args.optimizer == 'SAM':
+    if args.optimizer.lower() == 'sgd':
+        optimizer = torch.optim.SGD(model.parameters(), lr=args.lr,
+                                    momentum=args.momentum, weight_decay=args.weight_decay)
+    elif args.optimizer == 'SAM':
         base_optimizer = torch.optim.SGD
         optimizer = SAM(model.parameters(), base_optimizer, rho=args.rho, adaptive=0, lr=args.lr, momentum=args.momentum, weight_decay=args.weight_decay, \
         nesterov=False)
@@ -280,10 +287,12 @@ def main():
     elif args.optimizer == 'FriendlySAM_adamw':
         base_optimizer = torch.optim.AdamW
         optimizer = FriendlySAM(model.parameters(), base_optimizer, rho=args.rho, sigma=args.sigma, lmbda=args.lmbda, adaptive=0, lr=args.lr, weight_decay=args.weight_decay)          
+    else:
+        raise ValueError(f'Unsupported optimizer: {args.optimizer}')
 
     print (optimizer)
     if args.schedule == 'step':
-        lr_scheduler = torch.optim.lr_scheduler.MultiStepLR(optimizer.base_optimizer, milestones=[60, 120,160], gamma=0.2, last_epoch=args.start_epoch - 1)
+        lr_scheduler = torch.optim.lr_scheduler.MultiStepLR(getattr(optimizer, 'base_optimizer', optimizer), milestones=[60, 120,160], gamma=0.2, last_epoch=args.start_epoch - 1)
     elif args.schedule == 'cosine':
         # lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer.base_optimizer, T_max=args.epochs)
         lr_scheduler = get_cosine_annealing_scheduler(optimizer, args.epochs, len(train_loader), args.lr)
@@ -323,8 +332,9 @@ def main():
     print ('train err: ', train_err)
     print ('test loss: ', test_loss)
     print ('test err: ', test_err)
-    print ('ori train loss: ', ori_train_loss)
-    print ('ori train err: ', ori_train_err)
+    if args.optimizer.lower() != 'sgd':
+        print ('ori train loss: ', ori_train_loss)
+        print ('ori train err: ', ori_train_err)
     print ('time: ', arr_time)
     # print ('best ema:', ema_max)
 
@@ -359,19 +369,24 @@ def train(train_loader, model, criterion, optimizer, lr_scheduler, epoch):
             input_var = input_var.half()
         
         enable_running_stats(model)
+        if args.optimizer.lower() == 'sgd':
+            optimizer.zero_grad(set_to_none=True)
             
         # first forward-backward step
         predictions = model(input_var)
         loss = criterion(predictions, target_var)
         loss.mean().backward()
-        optimizer.first_step(zero_grad=True)
+        if args.optimizer.lower() == 'sgd':
+            optimizer.step()
+        else:
+            optimizer.first_step(zero_grad=True)
 
-        # second forward-backward step
-        disable_running_stats(model)
-        output_adv = model(input_var)
-        loss_adv = criterion(output_adv, target_var)
-        loss_adv.mean().backward()
-        optimizer.second_step(zero_grad=True)
+            # second forward-backward step
+            disable_running_stats(model)
+            output_adv = model(input_var)
+            loss_adv = criterion(output_adv, target_var)
+            loss_adv.mean().backward()
+            optimizer.second_step(zero_grad=True)
 
             
         lr_scheduler.step()
@@ -391,8 +406,9 @@ def train(train_loader, model, criterion, optimizer, lr_scheduler, epoch):
         batch_time.update(time.time() - end)
         end = time.time()
         
-        ori_total_loss += loss_adv.item() * input_var.shape[0]
-        ori_total_err += (output_adv.max(dim=1)[1] != target_var).sum().item()
+        if args.optimizer.lower() != 'sgd':
+            ori_total_loss += loss_adv.item() * input_var.shape[0]
+            ori_total_err += (output_adv.max(dim=1)[1] != target_var).sum().item()
         
         if i % args.print_freq == 0 or i == len(train_loader) - 1:
             print('Epoch: [{0}][{1}/{2}]\t'
@@ -407,8 +423,9 @@ def train(train_loader, model, criterion, optimizer, lr_scheduler, epoch):
 
     train_loss.append(total_loss / len(train_loader.dataset))
     train_err.append(total_err / len(train_loader.dataset)) 
-    ori_train_loss.append(ori_total_loss / len(train_loader.dataset))
-    ori_train_err.append(ori_total_err / len(train_loader.dataset)) 
+    if args.optimizer.lower() != 'sgd':
+        ori_train_loss.append(ori_total_loss / len(train_loader.dataset))
+        ori_train_err.append(ori_total_err / len(train_loader.dataset))
    
     if args.wandb:
         wandb.log({"train loss": total_loss / len(train_loader.dataset)})

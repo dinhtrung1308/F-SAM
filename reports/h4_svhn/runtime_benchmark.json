@@ -1,0 +1,74 @@
+{
+  "gpu": "NVIDIA GeForce RTX 3070",
+  "torch_version": "2.0.1+cu118",
+  "batch_size": 128,
+  "warmup_steps": 3,
+  "measured_steps": 8,
+  "synthetic_images": true,
+  "rows": [
+    {
+      "model": "resnet18",
+      "optimizer": "SGD",
+      "parameters": 11173962,
+      "seconds_per_batch": 0.04367131390608847,
+      "synthetic_training_hours_200_epochs": 1.3902034926771496
+    },
+    {
+      "model": "resnet18",
+      "optimizer": "SAM",
+      "parameters": 11173962,
+      "seconds_per_batch": 0.08799594349693507,
+      "synthetic_training_hours_200_epochs": 2.8012042013191
+    },
+    {
+      "model": "resnet18",
+      "optimizer": "FriendlySAM",
+      "parameters": 11173962,
+      "seconds_per_batch": 0.08989266352728009,
+      "synthetic_training_hours_200_epochs": 2.861583122285083
+    },
+    {
+      "model": "VGG16BN",
+      "optimizer": "SGD",
+      "parameters": 15253578,
+      "seconds_per_batch": 0.02577135420870036,
+      "synthetic_training_hours_200_epochs": 0.8203881089769615
+    },
+    {
+      "model": "VGG16BN",
+      "optimizer": "SAM",
+      "parameters": 15253578,
+      "seconds_per_batch": 0.05202424118760973,
+      "synthetic_training_hours_200_epochs": 1.6561050111389097
+    },
+    {
+      "model": "VGG16BN",
+      "optimizer": "FriendlySAM",
+      "parameters": 15253578,
+      "seconds_per_batch": 0.05468093405943364,
+      "synthetic_training_hours_200_epochs": 1.7406764008919708
+    },
+    {
+      "model": "WideResNet28x10",
+      "optimizer": "SGD",
+      "parameters": 46160474,
+      "seconds_per_batch": 0.37840765446890146,
+      "synthetic_training_hours_200_epochs": 12.045977000593362
+    },
+    {
+      "model": "WideResNet28x10",
+      "optimizer": "SAM",
+      "parameters": 46160474,
+      "seconds_per_batch": 0.7608504130039364,
+      "synthetic_training_hours_200_epochs": 24.22040481395864
+    },
+    {
+      "model": "WideResNet28x10",
+      "optimizer": "FriendlySAM",
+      "parameters": 46160474,
+      "seconds_per_batch": 0.7686249604448676,
+      "synthetic_training_hours_200_epochs": 24.46789457416162
+    }
+  ],
+  "caveat": "Short synthetic-batch speed estimate. Excludes loading, validation, checkpointing and other overhead; not H4 accuracy evidence."
+}

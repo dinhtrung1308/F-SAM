@@ -9,7 +9,7 @@ import torch.nn.init as init
 import torch.nn.functional as F
 import math
 
-__all__ = ['WideResNet28x10', 'WideResNet16x8']
+__all__ = ['WideResNet28x10', 'WideResNet28x10Standard', 'WideResNet16x8']
 
 from collections import OrderedDict
 
@@ -69,11 +69,17 @@ class Block(nn.Module):
 
 
 class WideResNet(nn.Module):
-    def __init__(self, depth: int, width_factor: int, dropout: float, in_channels: int, num_classes: int):
+    def __init__(self, depth: int, width_factor: int, dropout: float, in_channels: int, num_classes: int,
+                 standard_depth: bool = False):
         super(WideResNet, self).__init__()
 
         self.filters = [16, 1 * 16 * width_factor, 2 * 16 * width_factor, 4 * 16 * width_factor]
-        self.block_depth = (depth - 4) // (3 * 2)
+        if depth < 10 or (depth - 4) % 6:
+            raise ValueError('WideResNet depth must be 6n + 4, with n >= 1')
+        # Block adds a DownsampleUnit before its `depth` BasicUnits. A standard
+        # WRN needs n units in total, hence n-1 BasicUnits. Keep the old default
+        # so historical checkpoint shapes remain compatible.
+        self.block_depth = (depth - 4) // 6 - int(standard_depth)
 
         self.f = nn.Sequential(OrderedDict([
             ("0_convolution", nn.Conv2d(in_channels, self.filters[0], (3, 3), stride=1, padding=1, bias=False)),
@@ -119,6 +125,11 @@ class WideResNet28x10:
         transforms.ToTensor(),
         transforms.Normalize((0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)),
     ])
+
+class WideResNet28x10Standard(WideResNet28x10):
+    """Standard 28-layer, width-10 architecture (four units per group)."""
+    kwargs = dict(WideResNet28x10.kwargs, standard_depth=True)
+
 
 class WideResNet16x8:
     base = WideResNet

@@ -1,123 +1,72 @@
-# H3: generalization to unseen image corruptions
+# H3: robustness to perturbation radius across architectures
 
-**Status: protocol and report template. The new benchmark study has not been
-completed. Bracketed results must be filled from the five-pair evaluation.**
+> **H3:** For WideResNet-28-10 trained on CIFAR-100 for 200 epochs, increasing the training perturbation radius from 0.2 to 0.4 produces a smaller decrease in final test accuracy with F-SAM than with SAM.
 
-## Hypothesis
+## Conclusion
 
-> **H3:** Under matched training conditions on CIFAR-100, ResNet-18 models
-> trained with F-SAM achieve higher mean classification accuracy on unseen
-> CIFAR-100-C image corruptions than models trained with SAM.
+**Preliminary descriptive support for H3**.
 
-The prediction concerns mean corrupted-image accuracy over a fixed benchmark
-suite. It does not require F-SAM to outperform at every individual condition.
-“Unseen” means evaluation corruptions are excluded from training, tuning, and
-checkpoint selection. The null hypothesis is that the expected paired advantage
-in the primary endpoint is zero or negative.
+Verified seed comparisons: 1/1.
 
-## Motivation
+Mean robustness advantage: **+0.550 pp**.
 
-Li et al. (2024) investigate F-SAM's generalization and robustness in other
-settings [1]. Their results motivate testing whether benefits extend to
-inference-time image corruptions. This experiment evaluates that extension
-directly; robustness to label noise or an optimizer perturbation radius does
-not establish robustness to corrupted pixels.
+No training-seed confidence interval is available. One seed is a descriptive comparison; three or more complete seeds with nonzero sample SD are needed for this report’s interval.
 
-## Experimental design
+A reference-radius accuracy advantage alone does not test radius robustness. Missing larger-radius runs leave H3 pending. No result is inferred from a different architecture or the previous H3 study.
 
-The planned comparison uses five independently trained SAM/F-SAM ResNet-18
-pairs on CIFAR-100. Within each pair, initialization, data procedure, budget,
-batch size, and checkpoint-selection rule are matched. Both methods use 200
-epochs, batch size 128, initial learning rate 0.05 with a cosine schedule,
-momentum 0.9, weight decay 0.001, and rho 0.2. F-SAM uses sigma 1 and lambda 0.6.
-The common training pipeline uses flipping, cropping, normalization, and Cutout,
-without benchmark corruption augmentation. The last completed epoch is the
-fixed checkpoint rule; logs must verify all training runs completed the budget.
+## Rationale and hypothesis construction
 
-Each checkpoint is evaluated on clean CIFAR-100 and the 15 fixed CIFAR-100-C
-corruptions at all five severity levels [2]. Each condition contains all 10,000
-test images. Models share the same evaluation inputs and normalization and
-receive no test-time augmentation, training, or adaptation. Exact commands,
-checkpoint identities, data hashes, versions, and device are recorded in the
-generated `metadata.json`. See [H3_README.md](H3_README.md) for the full protocol.
+Li et al. report reduced radius sensitivity in Section 6.3.2 and show ResNet-18 training curves in Appendix A6. Their paper already evaluates WRN-28-10 at its usual radius. This experiment extends the radius-change comparison to WRN-28-10, rather than claiming its first evaluation with F-SAM. The prediction is restricted to increasing rho from 0.2 to 0.4.
 
-## Outcomes and analysis
+For method m and seed i, define D(m,i) = accuracy(m,i,0.2) − accuracy(m,i,0.4). The primary effect is T(i) = D(SAM,i) − D(F-SAM,i). Positive T means that F-SAM retains more accuracy under the prescribed increase in radius. This also equals the F-SAM–SAM accuracy gap at 0.4 minus that gap at 0.2. Negative drops mean accuracy improved; they are retained rather than clipped to zero.
 
-For each training pair, the primary endpoint is the difference between F-SAM
-and SAM in mean accuracy, equally weighting the 75 corruption/severity
-conditions. The primary effect is the mean of the five paired differences.
-A two-sided 95% paired Student t interval quantifies uncertainty across training
-pairs, conditional on a fixed test set, independent training pairs, and
-approximately normal paired differences. Images and corruption conditions are
-not counted as independent training replicates.
+## Fixed protocol
 
-An interval entirely above zero provides evidence supporting H3; an interval
-entirely below zero provides evidence against the predicted advantage. An
-interval containing zero is inconclusive. Report the magnitude and practical
-importance of the effect regardless of the decision.
+Standard-depth WideResNet-28-10 (four residual units in each of three groups), CIFAR-100 train/test splits 50,000/10,000; SAM and F-SAM at rho 0.2 and 0.4. Each configuration starts from random weights and trains 200 epochs with batch 128, LR 0.05, cosine schedule, momentum 0.9, weight decay 0.001, flipping, cropping, normalization and Cutout. F-SAM sigma is 1 and lambda is 0.9, fixed across radii. No pretrained initialization. Final epoch is the selected endpoint. The radius is used during training; each radius requires a separate run.
 
-Clean accuracy, clean-relative accuracy degradation, and per-corruption and
-per-severity results are secondary outcomes. They help distinguish better
-absolute corrupted-image performance from smaller sensitivity relative to clean
-performance. They do not replace the primary endpoint after inspection.
+The architecture key is `WideResNet28x10Standard`. The older key `WideResNet28x10` adds an extra residual unit per group; its historical checkpoints are preserved but excluded from this standard-depth study. H3 uses a separate training root and protocol metadata.
 
-## Results — to be completed
+## Run status and measured results
 
-| Measure | SAM | F-SAM | Paired difference or comparison |
-| --- | --- | --- | --- |
-| Mean clean accuracy (%) | [measured] | [measured] | [measured] |
-| Mean corrupted accuracy (%) | [measured] | [measured] | [F-SAM minus SAM, pp] |
-| Mean clean-relative degradation (pp) | [measured] | [measured] | [SAM drop minus F-SAM drop, pp] |
+| Seed | Optimizer | Radius | Status | Final test accuracy (%) | Test loss | Training hours |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | SAM | 0.2 | complete | 85.070 | 0.536 | 12.893 |
+| 1 | SAM | 0.4 | complete | 84.440 | 0.534 | 12.891 |
+| 1 | F-SAM | 0.2 | complete | 84.680 | 0.537 | 13.011 |
+| 1 | F-SAM | 0.4 | complete | 84.600 | 0.529 | 13.017 |
 
-**Primary paired 95% confidence interval:** [lower, upper] pp.
+Training hours exclude validation, checkpointing and other overhead.
 
-**Hypothesis decision:** [supports H3 / inconclusive / opposes H3], conditional
-on the specified design, training provenance, and statistical assumptions.
+| Seed | SAM drop (pp) | F-SAM drop (pp) | T: SAM drop − F-SAM drop (pp) | Initialization match | Status |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 0.630 | 0.080 | 0.550 | True | complete |
 
-Insert the generated per-training-pair table and accuracy-by-severity figure.
-Report all 75 conditions in a table or supplement. Explain that figure error
-bars show training-seed standard deviation, whereas the primary interval is
-computed from the paired differences.
+![H3_radius_accuracy.png](reports/h3_radius/H3_radius_accuracy.png)
 
-### Results paragraph template
 
-“Across five matched training pairs, SAM achieved a mean CIFAR-100-C accuracy
-of [A]%, while F-SAM achieved [B]%. The mean paired advantage of F-SAM was
-[D] percentage points, with a two-sided 95% paired t interval of [L, U]. This
-result [supported H3 / was inconclusive / opposed the predicted advantage].
-Clean accuracy was [C_SAM]% and [C_FSAM]%, respectively. The secondary
-clean-relative degradation comparison showed [measured pattern]. Individual
-corruption and severity results are provided to describe variation in the
-effect without changing the primary analysis.”
+![H3_radius_drop.png](reports/h3_radius/H3_radius_drop.png)
 
-## Discussion and limitations — to be completed
 
-Discuss the measured primary effect and interval, the size of the improvement,
-variation across conditions, and whether the secondary degradation comparison
-agrees with absolute corrupted accuracy. Explain any discrepancy.
+![H3_learning_curves.png](reports/h3_radius/H3_learning_curves.png)
 
-The study is limited to one architecture, one training dataset, a fixed
-corruption benchmark, and five training pairs. The small number of training
-pairs limits precision and assessment of the t-interval assumptions. A result
-on this benchmark does not establish universal distribution-shift robustness
-or a causal mechanism involving weight-space flatness. Report protocol
-deviations and any prior exposure to the benchmark or use of its results
-during model selection. These files specify a plan, not a formal preregistration.
 
-## Conclusion template
+## Writing the results
 
-“Under the specified CIFAR-100-C protocol, the mean paired corrupted-accuracy
-difference was [D] pp with a 95% interval of [L, U]. The findings therefore
-[support H3 / remain inconclusive / oppose the predicted advantage] for this
-ResNet-18 comparison. [Describe the effect's practical magnitude and secondary
-degradation finding.] Broader conclusions require additional architectures,
-datasets, and independent training runs.”
+After completing all four configurations for each requested seed, use: “On WRN-28-10, increasing rho from 0.2 to 0.4 changed SAM accuracy from [a]% to [b]% and F-SAM accuracy from [c]% to [d]%. The corresponding drops were [D_SAM] and [D_FSAM] percentage points. F-SAM’s radius-robustness advantage was [T] pp across [n] training seeds [with a 95% paired interval of L to U, when estimable]. These results [provide preliminary support / support / are inconclusive / oppose] H3.” Replace every bracket using measured values.
+
+If T is positive for one seed, describe preliminary support for this radius increase. If T is zero or negative, the directional prediction is not supported by that observation. With an estimated interval, an interval above zero supports H3, below zero opposes it, and one spanning zero is inconclusive, conditional on the statistical assumptions. Do not substitute a favorable single-radius accuracy gap for the primary interaction.
+
+## Limits and reproducibility
+
+Inference assumes independent training seeds and approximately normal paired radius-response differences. The interval describes training variability conditional on this fixed test set. It is estimated only with at least three complete seeds and nonzero sample SD.
+
+The reference radius is fixed, not assumed optimal for WRN. A two-radius test does not establish low sensitivity over a full radius sweep, all architectures, or all datasets. This is a controlled extension, not a bit-for-bit reproduction of the published numbers. Settings must not be changed after inspecting test results. The inherited trainer evaluates the test set each epoch; disclose this and use the final checkpoint, not historical `best_prec1`. A training-derived validation split would strengthen a future confirmatory study.
+
+The statistical unit is one independent seed’s matched quartet, not four independent replications or 10,000 independent training trials. The analyzer verifies metadata, 200 completed epochs, optimizer settings, cosine trace, final metrics, strict checkpoint shapes, distinct final weights, and identical initial tensors across all four runs. Matching initialization and saved settings do not independently reconstruct historical minibatch order or augmentation draws.
+
+See [H3_README.md](H3_README.md). Machine-readable outputs: `reports/h3_radius`. No training or dataset download is launched by this report command.
 
 ## References
 
-1. Li, T., Zhou, P., He, Z., Cheng, X., and Huang, X. (2024).
-   [Friendly Sharpness-Aware Minimization](https://arxiv.org/html/2403.12350v1).
-   Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition.
-2. Hendrycks, D., and Dietterich, T. (2019).
-   [Benchmarking Neural Network Robustness to Common Corruptions and Perturbations](https://github.com/hendrycks/robustness).
-   ICLR. [CIFAR-100-C data](https://zenodo.org/records/3555552).
+- [Li et al. (2024), Friendly Sharpness-Aware Minimization, Sections 6.1 and 6.3.2 and Appendix A6](https://arxiv.org/html/2403.12350v1).
+- [Wide Residual Networks: original depth and group construction](https://github.com/szagoruyko/wide-residual-networks/blob/master/models/wide-resnet.lua).

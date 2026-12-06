@@ -1,0 +1,2 @@
+seed,status,initialization_match,sam_reference,sam_large,fsam_reference,fsam_large,sam_drop_pp,fsam_drop_pp,robustness_advantage_pp,baseline_fsam_minus_sam_pp,large_fsam_minus_sam_pp
+1,complete,True,85.07000000000001,84.44,84.68,84.6,0.6300000000000097,0.0800000000000125,0.5499999999999972,-0.39000000000000057,0.1599999999999966
