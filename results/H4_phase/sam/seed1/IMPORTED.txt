@@ -1,0 +1,1 @@
+Copied from runs\sam_final\log. Same settings as H4 (lr 0.05, cosine, wd 1e-3, rho 0.2, lambda 0.6, Cutout, 30 epochs, seed 1); q was not logged.

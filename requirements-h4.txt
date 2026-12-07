@@ -1,0 +1,3 @@
+# H4 phase study: install the repository's requirements.txt first.
+matplotlib>=3.6,<3.10
+scipy>=1.9,<1.16

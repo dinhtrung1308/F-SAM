@@ -1,0 +1,13 @@
+arm,seed,final_accuracy,imported
+early,1,73.19,False
+early,2,72.89999999999999,False
+early,3,72.33000000000001,False
+fsam,1,73.02,True
+fsam,2,72.7,False
+fsam,3,73.24,False
+late,1,71.92,False
+late,2,72.59,False
+late,3,71.72,False
+sam,1,71.52000000000001,True
+sam,2,71.83,False
+sam,3,71.76,False

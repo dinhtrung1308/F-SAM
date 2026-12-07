@@ -88,6 +88,15 @@ parser.add_argument('--lmbda',  default=0.95, type=float,
 
 
 
+parser.add_argument('--sigma-phase', dest='sigma_phase', default='all', choices=['all', 'early', 'late'],
+                    help='H4: apply FriendlySAM sigma in all epochs (default), only before --switch-epoch (early), '
+                         'or only from --switch-epoch on (late). Sigma is 0 (plain SAM perturbation) otherwise.')
+parser.add_argument('--switch-epoch', dest='switch_epoch', default=-1, type=int, metavar='E',
+                    help='H4: epoch index at which --sigma-phase switches; -1 disables switching')
+parser.add_argument('--log-q', dest='log_q', action='store_true',
+                    help='H4: log per-epoch full-gradient share of the minibatch gradient (FriendlySAM only; no effect on updates)')
+
+
 parser.add_argument('--noise_ratio',  default=0.5, type=float,
                     metavar='N', help='noise ratio for dataset')
 
@@ -136,6 +145,10 @@ ori_train_err = []
 test_loss = []
 test_err = []
 arr_time = []
+q_share_log = []
+q_cos_log = []
+m_over_g_log = []
+sigma_log = []
 
 p0 = None
 
@@ -146,6 +159,15 @@ if args.wandb:
     wandb.init(project="TWA", entity="nblt")
     date = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()) 
     wandb.run.name = args.EXP + date
+
+def sigma_for_epoch(epoch):
+    """H4 sigma schedule. Default ('all' or no switch epoch) leaves sigma unchanged for every epoch."""
+    if args.sigma_phase == 'all' or args.switch_epoch < 0:
+        return args.sigma
+    if args.sigma_phase == 'early':
+        return args.sigma if epoch < args.switch_epoch else 0.0
+    return 0.0 if epoch < args.switch_epoch else args.sigma
+
 
 def get_model_param_vec(model):
     # Return the model parameters as a vector
@@ -313,7 +335,19 @@ def main():
 
         # train for one epoch
         print('current lr {:.5e}'.format(optimizer.param_groups[0]['lr']))
+        if args.optimizer == 'FriendlySAM':
+            optimizer.sigma = sigma_for_epoch(epoch)
+            optimizer.track_q = args.log_q
+            optimizer.reset_q()
         train(train_loader, model, criterion, optimizer, lr_scheduler, epoch)
+        if args.optimizer == 'FriendlySAM':
+            q = optimizer.pop_q() if args.log_q else None
+            sigma_log.append(optimizer.sigma)
+            if q is not None:
+                q_share_log.append(q[0]); q_cos_log.append(q[1]); m_over_g_log.append(q[2])
+                print('H4 epoch {} sigma {} q_share {:.6f} q_cos {:.6f} m_over_g {:.6f}'.format(epoch, optimizer.sigma, q[0], q[1], q[2]))
+            else:
+                print('H4 epoch {} sigma {}'.format(epoch, optimizer.sigma))
 
 
         # evaluate on validation set
@@ -335,6 +369,12 @@ def main():
     if args.optimizer.lower() != 'sgd':
         print ('ori train loss: ', ori_train_loss)
         print ('ori train err: ', ori_train_err)
+    if args.optimizer == 'FriendlySAM':
+        print ('sigma per epoch: ', sigma_log)
+        if args.log_q:
+            print ('q share: ', q_share_log)
+            print ('q cos: ', q_cos_log)
+            print ('m over g: ', m_over_g_log)
     print ('time: ', arr_time)
     # print ('best ema:', ema_max)
 
