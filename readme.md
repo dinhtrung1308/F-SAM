@@ -55,6 +55,13 @@ results, figures, checkpoint provenance and reproduction instructions.
 Main data are under `reports/h3/`. Run `bash run_h3.sh report` to regenerate
 the report from saved measurements without inference or training.
 
+## H4: when does F-SAM help?
+
+See [H4_README.md](H4_README.md) for the early-versus-late phase study (ResNet-18,
+CIFAR-100, 30 epochs, four arms per seed). Run `python run_h4.py --dry-run` to
+preview the commands, `python run_h4.py` to train, and `python evaluate_h4.py`
+to refresh [H4_REPORT.md](H4_REPORT.md) and `reports/h4_phase/`.
+
 ## Contributors
 
 - Dinh Trung Duong · <dduong3@binghamton.edu> · [dinhtrung1308](https://github.com/dinhtrung1308)

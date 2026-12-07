@@ -462,7 +462,24 @@ class FriendlySAM(torch.optim.Optimizer):
         self.defaults.update(self.base_optimizer.defaults)
         self.sigma = sigma
         self.lmbda = lmbda
+        # H4 diagnostics (off by default; does not change the update): accumulates
+        # <g,m_prev>, |g|^2, |m_prev|^2 over steps so the full-gradient share can be logged.
+        self.track_q = False
+        self._q_sums = None
         print ('FriendlySAM sigma:', self.sigma, 'lambda:', self.lmbda)
+
+    def reset_q(self):
+        self._q_sums = None
+
+    def pop_q(self):
+        """Return (share, cos, m_over_g) aggregated since the last reset, or None."""
+        if self._q_sums is None:
+            return None
+        dot, gg, mm = [float(x) for x in self._q_sums]
+        self._q_sums = None
+        if gg <= 0 or mm <= 0:
+            return None
+        return dot / gg, dot / ((gg * mm) ** 0.5), (mm / gg) ** 0.5
 
     @torch.no_grad()
     def first_step(self, zero_grad=False):
@@ -474,6 +491,10 @@ class FriendlySAM(torch.optim.Optimizer):
                 if not "momentum" in self.state[p]:
                     self.state[p]["momentum"] = grad
                 else:
+                    if self.track_q:
+                        m_prev = self.state[p]["momentum"]
+                        stats = torch.stack([(grad * m_prev).sum(), (grad * grad).sum(), (m_prev * m_prev).sum()]).double()
+                        self._q_sums = stats if self._q_sums is None else self._q_sums + stats.to(self._q_sums.device)
                     p.grad -= self.state[p]["momentum"] * self.sigma
                     self.state[p]["momentum"] = self.state[p]["momentum"] * self.lmbda + grad * (1 - self.lmbda)
             

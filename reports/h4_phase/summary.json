@@ -1,0 +1,15 @@
+{
+  "seeds_requested": 3,
+  "seeds_complete": 3,
+  "mean_G_fsam_minus_sam": 1.2833333333333268,
+  "mean_E_early_minus_sam": 1.1033333333333293,
+  "mean_L_late_minus_sam": 0.37333333333333013,
+  "mean_D_early_minus_late": 0.7299999999999992,
+  "sd_D": 0.49112116631234826,
+  "interval95": [
+    -0.49001261027531096,
+    1.9500126102753095
+  ],
+  "gate_seeds_with_positive_G": 3,
+  "decision": "inconclusive"
+}
