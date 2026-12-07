@@ -65,6 +65,7 @@ to refresh [H4_REPORT.md](H4_REPORT.md) and `reports/h4_phase/`.
 ## Contributors
 
 - Dinh Trung Duong · <dduong3@binghamton.edu> · [dinhtrung1308](https://github.com/dinhtrung1308)
+- Dilip Kumar Thirukonda Chandrasekaran · <dthirukondac@binghamton.edu> · [dilip-bing](https://github.com/dilip-bing)
 
 ## Citation
 If you find this work helpful, please cite:
